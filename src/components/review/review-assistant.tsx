@@ -918,11 +918,9 @@ export function ReviewAssistantFlow({
     navigationBusyRef.current = true;
     setNavigationBusy(true);
     setGoogleBlocked(false);
-    const pendingWindow = preopenGoogle();
     try {
       const ok = await copyToClipboard(draft);
       if (!ok) {
-        pendingWindow?.close();
         setCopyFailed(true);
         setStatus("Couldn't copy automatically — select the text and copy it manually.");
         return;
@@ -938,7 +936,7 @@ export function ReviewAssistantFlow({
       if (source === 'ai' && draftAttribution) {
         recordTemplateCopy(draftAttribution);
       }
-      openGoogleAfterCopy(pendingWindow);
+      openGoogleAfterCopy(preopenGoogle());
       setStatus(
         hasGoogleUrl
           ? 'Copied — continue to Google to paste and post your review.'

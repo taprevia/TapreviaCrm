@@ -9,6 +9,7 @@ import { PublicVcardRenderer } from '@/components/public/template-registry';
 import { canUseFeature } from '@/lib/services/feature-access';
 import { getCardReviewEntitlement } from '@/lib/services/review-entitlement';
 import { resolveEffectiveReviewSettings } from '@/lib/services/review-effective-settings';
+import { resolveDisabledReviewCardFallbackUrl } from '@/lib/services/review-card-fallback';
 import { isSafeExternalUrl } from '@/lib/safe-url';
 import { canonicalPublicBase } from '@/lib/public-base';
 import { recordPublicVisit, consumeStandeeVisitMarker } from '@/lib/services/public-visits';
@@ -60,11 +61,15 @@ async function dispatchSocialCard(card: ICard, currentPath?: string): Promise<ne
 
 /**
  * Review cards never render a profile: forward to the existing review
- * experience only when it is actually published/enabled; otherwise fail
- * safely with a non-informative 404 (same convention as social cards
- * with an invalid destination).
+ * experience only when it is actually published/enabled. Unavailable cards use
+ * their configured Google Review URL when safe; otherwise they fail with the
+ * previous non-informative 404.
  */
-async function dispatchReviewCard(card: ICard, alias: string): Promise<never> {
+async function dispatchReviewCard(
+  card: ICard,
+  alias: string,
+  currentPath?: string
+): Promise<never> {
   // The effective settings are authoritative: legacy `enabled` alone misses
   // central/hybrid cards whose review experience is enabled in Review
   // Management. Entitlement is checked here too so a public alias never opens
@@ -73,8 +78,25 @@ async function dispatchReviewCard(card: ICard, alias: string): Promise<never> {
     getCardReviewEntitlement(card),
     resolveEffectiveReviewSettings(card),
   ]);
-  if (!entitlement.entitled || !effective.enabled || !alias) notFound();
-  redirect(`/review/${alias}`);
+  if (entitlement.entitled && effective.enabled && alias) {
+    redirect(`/review/${alias}`);
+  }
+
+  const fallbackPath =
+    currentPath ??
+    `/profile/${encodeURIComponent(alias || card.urlAlias || card.slug || '')}`;
+  const fallbackUrl = await resolveDisabledReviewCardFallbackUrl({
+    card,
+    currentPath: fallbackPath,
+    origin: requestOrigin(),
+    effective,
+  });
+  if (!fallbackUrl) notFound();
+
+  // Final destination for this navigation: count one public visit here. The
+  // intermediate /c or /qr shim may record its own tap, but never a visit.
+  await recordPublicVisit({ cardId: card._id, headers: headers() });
+  redirect(fallbackUrl);
 }
 
 function luminance(hex: string): number {
@@ -106,7 +128,11 @@ export async function PublicCardPage({
   }
 
   if (card.kind === 'review') {
-    await dispatchReviewCard(card, (card.urlAlias || card.slug || '').toLowerCase());
+    await dispatchReviewCard(
+      card,
+      (card.urlAlias || card.slug || '').toLowerCase(),
+      currentPath
+    );
   }
 
   // Resolve the owning account ONCE, before any tenant-scoped query.

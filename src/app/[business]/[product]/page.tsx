@@ -10,6 +10,7 @@ import { withPublicCardVisibility } from '@/lib/services/card-access';
 import { PublicCardPage, buildPublicCardMetadata, StandeeLanding } from '@/components/public';
 import { vcardDisplayName } from '@/components/public/hero';
 import { ReviewExperience, resolveReviewAccess } from '@/components/review/review-experience';
+import { resolveDisabledReviewCardFallbackUrl } from '@/lib/services/review-card-fallback';
 import { resolveStandeePanel } from '@/lib/services/standee-panel';
 import { resolveStandeeEntryDecision } from '@/lib/services/standee-entry-state';
 import { resolveBusinessProfileStandeeDestination } from '@/lib/services/standee-profile-resolution';
@@ -29,6 +30,13 @@ function toPlain<T>(raw: unknown): T | null {
   if (!raw) return null;
   return ((raw as { toObject?: () => T }).toObject?.() ??
     (raw as unknown as T)) as T;
+}
+
+function requestOrigin(): string {
+  const h = headers();
+  const host = h.get('x-forwarded-host') ?? h.get('host');
+  const proto = h.get('x-forwarded-proto') ?? 'https';
+  return host ? `${proto}://${host}` : canonicalPublicBase();
 }
 
 async function resolveCard(business: string, product: string) {
@@ -140,9 +148,22 @@ export default async function PublicHumanUrlPage({ params, searchParams }: Param
   const resolved = await resolveReviewPage(params.business, params.product);
   if (resolved?.review) {
     // Published review Cards render directly at the branded publicSlug. This
-    // intentionally does NOT redirect to /review/{alias}; unpublished Cards
-    // fail closed with the same 404 behavior as before.
-    if (!resolved.access || !resolved.alias) notFound();
+    // intentionally does NOT redirect to /review/{alias}. Unavailable Cards
+    // fall back to their configured Google Review URL when it is safe and
+    // loop-free; otherwise the previous 404 behavior is preserved.
+    if (!resolved.access || !resolved.alias) {
+      const currentPath = `/${encodeURIComponent(params.business)}/${encodeURIComponent(
+        params.product
+      )}`;
+      const fallbackUrl = await resolveDisabledReviewCardFallbackUrl({
+        card: resolved.card,
+        currentPath,
+        origin: requestOrigin(),
+      });
+      if (!fallbackUrl) notFound();
+      await recordPublicVisit({ cardId: resolved.card._id, headers: headers() });
+      redirect(fallbackUrl);
+    }
     await recordPublicVisit({ cardId: resolved.card._id, headers: headers() });
     return (
       <ReviewExperience

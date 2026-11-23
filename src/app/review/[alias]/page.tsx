@@ -1,8 +1,11 @@
 import type { Metadata } from 'next';
 import { cache } from 'react';
 import { headers } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { connectDB } from '@/lib/db';
+import { canonicalPublicBase } from '@/lib/public-base';
 import { getPublicCardByAlias } from '@/lib/services/card-access';
+import { resolveDisabledReviewCardFallbackUrl } from '@/lib/services/review-card-fallback';
 import { recordPublicVisit } from '@/lib/services/public-visits';
 import { vcardDisplayName } from '@/components/public/hero';
 import {
@@ -16,8 +19,16 @@ export const dynamic = 'force-dynamic';
 
 type Params = { params: { alias: string } };
 
-interface OwnerAccess extends ReviewAccess {
+interface OwnerAccess {
   card: ICard;
+  access: ReviewAccess | null;
+}
+
+function requestOrigin(): string {
+  const h = headers();
+  const host = h.get('x-forwarded-host') ?? h.get('host');
+  const proto = h.get('x-forwarded-proto') ?? 'https';
+  return host ? `${proto}://${host}` : canonicalPublicBase();
 }
 
 /**
@@ -51,18 +62,17 @@ const resolveOwnerAccess = cache(async (alias: string): Promise<OwnerAccess | nu
   if (!card) return null;
 
   const access = await resolveReviewAccess(card);
-  if (!access) return null;
-  return { card, ...access };
+  return { card, access };
 });
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   try {
-    const access = await resolveOwnerAccess(params.alias);
-    if (!access) {
+    const resolved = await resolveOwnerAccess(params.alias);
+    if (!resolved || !resolved.access) {
       return { title: 'Review not available', robots: { index: false, follow: false } };
     }
     return {
-      title: `Leave a review for ${vcardDisplayName(access.card)}`,
+      title: `Leave a review for ${vcardDisplayName(resolved.card)}`,
       robots: { index: false, follow: false },
     };
   } catch {
@@ -82,20 +92,34 @@ function Unavailable() {
 }
 
 export default async function ReviewPage({ params }: Params) {
-  const access = await resolveOwnerAccess(params.alias);
-  if (!access) return <Unavailable />;
+  const resolved = await resolveOwnerAccess(params.alias);
+  if (!resolved) return <Unavailable />;
+
+  if (!resolved.access) {
+    const fallbackUrl = await resolveDisabledReviewCardFallbackUrl({
+      card: resolved.card,
+      currentPath: `/review/${encodeURIComponent(params.alias)}`,
+      origin: requestOrigin(),
+    });
+    if (!fallbackUrl) return <Unavailable />;
+
+    // Final destination for this navigation: count one public visit before the
+    // external redirect. Intermediate Card routes never record a visit.
+    await recordPublicVisit({ cardId: resolved.card._id, headers: headers() });
+    redirect(fallbackUrl);
+  }
 
   // Final review destination renders here; intermediate Card routes do not
   // record, so one navigation counts once.
-  await recordPublicVisit({ cardId: access.card._id, headers: headers() });
+  await recordPublicVisit({ cardId: resolved.card._id, headers: headers() });
 
   return (
     <ReviewExperience
-      card={access.card}
-      config={access.config}
-      languages={access.languages}
+      card={resolved.card}
+      config={resolved.access.config}
+      languages={resolved.access.languages}
       alias={params.alias}
-      openaiConfigured={access.openaiConfigured}
+      openaiConfigured={resolved.access.openaiConfigured}
     />
   );
 }

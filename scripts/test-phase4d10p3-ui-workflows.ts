@@ -237,6 +237,22 @@ async function main() {
     };
     const postCount = async (urlPart: string) =>
       mongoose.connection.collection('analyticslogs').countDocuments({ metadata: { $regex: urlPart } });
+    const setClipboardScenario = async (
+      copy: 'ok' | 'reject',
+      exec: 'ok' | 'fail',
+      open: 'null' | 'fake'
+    ) => {
+      await ev(`(() => {
+        window.__copyMode = ${JSON.stringify(copy)};
+        window.__execMode = ${JSON.stringify(exec)};
+        window.__openMode = ${JSON.stringify(open)};
+        window.__copied = [];
+        window.__execCopied = [];
+        window.__opened = [];
+        window.__openedAtWrite = [];
+        return true;
+      })()`);
+    };
 
     await send('Page.enable');
     await send('Runtime.enable');
@@ -244,7 +260,38 @@ async function main() {
     await send('Fetch.enable', { patterns: [{ urlPattern: 'https://example.test/*' }] });
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
     await send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `window.__copied = []; window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied.push(String(t)); } } }); } catch (e) {}`,
+      source: `
+        window.__copied = [];
+        window.__execCopied = [];
+        window.__opened = [];
+        window.__openedAtWrite = [];
+        window.__copyMode = 'ok';
+        window.__execMode = 'fail';
+        window.__openMode = 'null';
+        window.__writeText = async (t) => {
+          // Records whether a tab was opened before the clipboard write. A
+          // non-zero value is the focus-loss regression this suite guards.
+          window.__openedAtWrite.push(window.__opened.length);
+          if (window.__copyMode === 'reject') {
+            throw new DOMException('Document is not focused', 'NotAllowedError');
+          }
+          window.__copied.push(String(t));
+        };
+        try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: window.__writeText } }); } catch (e) {}
+        window.open = (u) => {
+          window.__opened.push(String(u));
+          if (window.__openMode === 'fake') {
+            return { location: { set href(v) { window.__opened.push(String(v)); } } };
+          }
+          return null;
+        };
+        document.execCommand = (cmd) => {
+          if (cmd !== 'copy' || window.__execMode !== 'ok') return false;
+          const area = document.querySelector('textarea[readonly]');
+          if (area) window.__execCopied.push(area.value);
+          return true;
+        };
+      `,
     });
 
     // ── Page inventory + control classification ─────────────────────────────
@@ -738,6 +785,103 @@ async function main() {
       { id: 'U27', role: 'customer', route: '/dashboard/products', action: 'Escape closes rename dialog', expected: 'dialog closed' },
       !(await ev<boolean>(`Boolean(document.querySelector('[role="dialog"]'))`)),
       'dialog closed'
+    );
+
+    // ── U28–U31 clipboard focus-loss / popup-block regression ───────────────
+    // The clipboard mock is deliberately mode-driven: a mocked writeText that
+    // always succeeds cannot detect the original production failure, where a
+    // pre-opened tab removed focus before the clipboard write.
+    type ClipboardSnapshot = {
+      copied: string[];
+      execCopied: string[];
+      openedAtWrite: number[];
+      opened: string[];
+      text: string;
+    };
+    const clipboardSnapshot = () => ev<ClipboardSnapshot>(`({
+      copied: window.__copied ?? [],
+      execCopied: window.__execCopied ?? [],
+      openedAtWrite: window.__openedAtWrite ?? [],
+      opened: window.__opened ?? [],
+      text: document.body.innerText,
+    })`);
+    const loadReviewDraft = async () => {
+      await goto('/review/p35-grc', 'public');
+      await waitFor(`document.body.innerText.includes('Use this review')`, 8000);
+      await clickText('Use this review', 'button');
+    };
+    const copyEventsForDraft = () =>
+      mongoose.connection.collection('reviewrotationevents').countDocuments({ cardId: new mongoose.Types.ObjectId(C.grc) });
+
+    // U28 — clipboard succeeds: no tab may be open at write time; Google opens.
+    await loadReviewDraft();
+    await setClipboardScenario('ok', 'fail', 'fake');
+    await clickText('Copy Review & Open Google', 'button');
+    await sleep(700);
+    const focusSafe = await clipboardSnapshot();
+    record(
+      { id: 'U28', role: 'public', route: '/review/p35-grc', action: 'Copy Review & Open Google copies before opening Google', expected: 'clipboard write with no tab open; copy succeeds; Google destination handed off' },
+      focusSafe.copied.length === 1 &&
+        focusSafe.openedAtWrite.length === 1 &&
+        focusSafe.openedAtWrite[0] === 0 &&
+        focusSafe.opened.includes('about:blank') &&
+        focusSafe.opened.some((url) => url.startsWith('https://example.test/')) &&
+        /Copied — continue to Google/i.test(focusSafe.text) &&
+        !/Couldn.t copy automatically/.test(focusSafe.text),
+      `copied=${focusSafe.copied.length} tabsOpenAtWrite=${focusSafe.openedAtWrite[0] ?? 'n/a'} opened=${JSON.stringify(focusSafe.opened)}`
+    );
+
+    // U29 — clipboard rejects with a focus error: legacy fallback must work.
+    await loadReviewDraft();
+    await setClipboardScenario('reject', 'ok', 'fake');
+    await clickText('Copy Review & Open Google', 'button');
+    await sleep(700);
+    const legacyFallback = await clipboardSnapshot();
+    record(
+      { id: 'U29', role: 'public', route: '/review/p35-grc', action: 'Clipboard rejection falls back to legacy copy', expected: 'legacy copy succeeds; no false error; Google handed off; no tab open at write' },
+      legacyFallback.copied.length === 0 &&
+        legacyFallback.execCopied.length === 1 &&
+        legacyFallback.openedAtWrite[0] === 0 &&
+        legacyFallback.opened.some((url) => url.startsWith('https://example.test/')) &&
+        /Copied — continue to Google/i.test(legacyFallback.text) &&
+        !/Couldn.t copy automatically/.test(legacyFallback.text),
+      `apiCopied=${legacyFallback.copied.length} legacyCopied=${legacyFallback.execCopied.length} tabsOpenAtWrite=${legacyFallback.openedAtWrite[0] ?? 'n/a'}`
+    );
+
+    // U30 — both clipboard mechanisms fail: no Google tab and no false success.
+    await loadReviewDraft();
+    await setClipboardScenario('reject', 'fail', 'fake');
+    const copyEventsBeforeFail = await copyEventsForDraft();
+    await clickText('Copy Review & Open Google', 'button');
+    await sleep(700);
+    const copyFailed = await clipboardSnapshot();
+    const copyEventsAfterFail = await copyEventsForDraft();
+    record(
+      { id: 'U30', role: 'public', route: '/review/p35-grc', action: 'Both clipboard mechanisms fail', expected: 'error shown; Google not opened; no copy or rotation event recorded' },
+      copyFailed.copied.length === 0 &&
+        copyFailed.execCopied.length === 0 &&
+        copyFailed.opened.length === 0 &&
+        /Couldn.t copy automatically/.test(copyFailed.text) &&
+        !/Copied — continue to Google|Copied — paste it/.test(copyFailed.text) &&
+        copyEventsAfterFail === copyEventsBeforeFail,
+      `apiCopied=${copyFailed.copied.length} legacyCopied=${copyFailed.execCopied.length} opened=${JSON.stringify(copyFailed.opened)} rotationEvents=${copyEventsBeforeFail}→${copyEventsAfterFail}`
+    );
+
+    // U31 — popup blocked after copy: preserve the existing same-tab fallback.
+    await loadReviewDraft();
+    await setClipboardScenario('ok', 'fail', 'null');
+    await clickText('Copy Review & Open Google', 'button');
+    await sleep(700);
+    const popupBlocked = await clipboardSnapshot();
+    record(
+      { id: 'U31', role: 'public', route: '/review/p35-grc', action: 'Google tab blocked after successful copy', expected: 'copy succeeds; same-tab Google fallback offered; no false error' },
+      popupBlocked.copied.length === 1 &&
+        popupBlocked.openedAtWrite[0] === 0 &&
+        popupBlocked.opened.includes('about:blank') &&
+        popupBlocked.opened.some((url) => url.startsWith('https://example.test/')) &&
+        /Open Google Reviews/.test(popupBlocked.text) &&
+        !/Couldn.t copy automatically/.test(popupBlocked.text),
+      `copied=${popupBlocked.copied.length} opened=${JSON.stringify(popupBlocked.opened)} fallbackLink=${/Open Google Reviews/.test(popupBlocked.text)}`
     );
 
     // ── Traceability summary ────────────────────────────────────────────────
