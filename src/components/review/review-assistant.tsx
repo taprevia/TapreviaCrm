@@ -817,37 +817,25 @@ export function ReviewAssistantFlow({
     }
   }
 
-  /** Open Google only after clipboard success; popup is pre-opened under the click gesture. */
-  const openGoogleAfterCopy = (pendingWindow: Window | null) => {
-    if (!hasGoogleUrl) return;
+  /**
+   * Same-tab navigation after a successful copy. No popup is created: opening a
+   * tab after the async clipboard write loses transient activation on some
+   * browsers and can leave an unnavigable about:blank tab behind.
+   */
+  const continueToGoogle = (): boolean => {
+    if (!hasGoogleUrl || !googleUrl) {
+      setStatus('Copied — paste it into Google whenever you’re ready.');
+      return false;
+    }
     track(alias, 'review_google_clicked');
-    if (pendingWindow) {
-      pendingWindow.location.href = googleUrl;
-      return;
-    }
-    // `noopener` in the features string can make window.open return null even
-    // when the tab opened, which would show a false "blocked" prompt. Open
-    // plainly and sever the opener reference immediately instead.
-    const opened = window.open(googleUrl, '_blank');
-    if (!opened) {
-      setGoogleBlocked(true);
-      // The clipboard write already succeeded. A same-tab navigation is not
-      // subject to popup blocking and is the most reliable way to continue.
-      window.location.assign(googleUrl);
-      return;
-    }
     try {
-      opened.opener = null;
+      window.location.assign(googleUrl);
+      return true;
     } catch {
-      /* cross-origin isolation — the tab still opened */
+      setGoogleBlocked(true);
+      setStatus("Couldn't open Google automatically — use the link below to continue.");
+      return false;
     }
-  };
-
-  const preopenGoogle = (): Window | null => {
-    if (!hasGoogleUrl) return null;
-    const win = window.open('about:blank', '_blank');
-    if (win) win.opener = null;
-    return win;
   };
 
   const recordTemplateCopy = (attribution: {
@@ -936,12 +924,13 @@ export function ReviewAssistantFlow({
       if (source === 'ai' && draftAttribution) {
         recordTemplateCopy(draftAttribution);
       }
-      openGoogleAfterCopy(preopenGoogle());
-      setStatus(
-        hasGoogleUrl
-          ? 'Copied — continue to Google to paste and post your review.'
-          : 'Copied — paste it into Google whenever you’re ready.'
-      );
+      if (continueToGoogle()) {
+        setStatus(
+          hasGoogleUrl
+            ? 'Copied — continue to Google to paste and post your review.'
+            : 'Copied — paste it into Google whenever you’re ready.'
+        );
+      }
       window.setTimeout(() => setCopied(false), 3000);
     } finally {
       navigationBusyRef.current = false;
@@ -1407,9 +1396,14 @@ export function ReviewAssistantFlow({
               )}
 
               {googleBlocked && hasGoogleUrl && (
+                <p className="ra-error-text text-xs font-medium">
+                  Couldn’t open Google automatically — use the link below to continue.
+                </p>
+              )}
+
+              {hasGoogleUrl && googleUrl && (
                 <a
                   href={googleUrl}
-                  target="_blank"
                   rel="noopener noreferrer"
                   className="block rounded text-center text-xs font-medium text-[var(--v-accent)] underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--v-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--v-bg)]"
                 >
