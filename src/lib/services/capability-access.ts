@@ -14,6 +14,11 @@ import type { CapabilityId } from '@/config/capabilities';
 import type { ProductId } from '@/config/products';
 import { getProductCapabilities, getStandeeProfileConfig } from '@/config/products';
 import { resolveCanonicalProductId } from '@/lib/services/product-identity';
+import {
+  TWO_PROFILE_STANDEE_PRODUCT_ID,
+  getTwoProfileStandeeCapabilities,
+  isWellFormedTwoProfileStandee,
+} from '@/lib/services/two-profile-standee';
 import UserProduct from '@/models/UserProduct';
 import CatalogProduct from '@/models/CatalogProduct';
 import Standee from '@/models/Standee';
@@ -94,7 +99,7 @@ export async function resolveEntitlement(userId: string | unknown): Promise<Cust
   }
   const standees = standeeIds.size
     ? await Standee.find({ _id: { $in: [...standeeIds] } })
-        .select('maxProfiles fixedProfiles')
+        .select('productKey maxProfiles fixedProfiles cardId panelQr socialQrs')
         .lean()
     : [];
   const standeeById = new Map(standees.map((s) => [String(s._id), s]));
@@ -146,6 +151,20 @@ export async function resolveEntitlement(userId: string | unknown): Promise<Cust
       const caps = getProductCapabilities(matchedId);
       for (const cap of caps) {
         capabilities.add(cap);
+      }
+
+      // TWO_PROFILE_STANDEE platform capabilities are assignment-specific:
+      // derive them from immutable socialQrs, never from account-wide caps.
+      if (matchedId === TWO_PROFILE_STANDEE_PRODUCT_ID) {
+        for (const assignment of activeAssignments) {
+          if (String(assignment.catalogProductId) !== String(catalog._id)) continue;
+          if (!assignment.standeeId) continue;
+          const standee = standeeById.get(String(assignment.standeeId));
+          if (!standee || !isWellFormedTwoProfileStandee(standee as Record<string, unknown>)) continue;
+          for (const cap of getTwoProfileStandeeCapabilities(standee.socialQrs)) {
+            capabilities.add(cap);
+          }
+        }
       }
 
       // Check for standee limits — take the most generous limits.

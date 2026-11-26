@@ -162,6 +162,54 @@ db.ratecounters.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 db.passwordresetokens.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 ```
 
+### TWO_PROFILE_STANDEE durable assignment prerequisite
+
+`TWO_PROFILE_STANDEE` durable provisioning is gated on exactly one explicit
+index: `assignmentidempotencies.key` must be genuinely unique. Apply this once
+per target database in an approved maintenance window. **Verify the target DB
+name first** (`MONGODB_DB` overrides the URI path; Production and Preview may
+point at different databases). Never create, modify or drop any other product
+index; the existing local index must not be dropped or recreated.
+
+```javascript
+// 1. Confirm the exact target database before any write.
+db = db.getSiblingDB('<EXACT_MONGODB_DB_NAME>');
+print(`targetDb=${db.getName()}`); // must match the deployed MONGODB_DB
+
+// 2. Duplicate-key precheck. Any output means STOP: do NOT auto-delete,
+//    auto-merge or rewrite operation records. Escalate through the approved
+//    data-repair process; this command must never be run as a repair script.
+db.assignmentidempotencies
+  .aggregate([
+    { $group: { _id: '$key', count: { $sum: 1 } } },
+    { $match: { count: { $gt: 1 } } },
+  ])
+  .forEach(printjson);
+db.assignmentidempotencies.countDocuments({
+  $or: [{ key: { $exists: false } }, { key: '' }],
+});
+
+// 3. Exact prerequisite command (creates the index only if absent; createIndex
+//    returns after the build is ready). Do not drop/recreate an existing index.
+db.assignmentidempotencies.createIndex({ key: 1 }, { unique: true });
+
+// 4. Verify the index exists, is genuinely unique, and is ready BEFORE
+//    enabling any TWO_PROFILE_STANDEE assignment flow.
+db.assignmentidempotencies.getIndexes().filter(
+  (index) => index.unique === true && JSON.stringify(index.key) === JSON.stringify({ key: 1 })
+);
+```
+
+Deployed Production/Preview run with `autoIndex:false`/`autoCreate:false`, so
+never rely exclusively on Mongoose `autoIndex` (or application startup) to
+create this index. The runtime performs one cached, startup-style index
+readiness check per process — not a per-request index query — and fails closed
+for `TWO_PROFILE_STANDEE` only when the unique guarantee is unavailable. There
+is no global DB connection change and no new collection, schema field, or
+runtime-created additional index beyond the one approved prerequisite above.
+Legacy product assignment remains available and follows the existing behavior
+when the durability prerequisite is not met.
+
 Collection names are lowercased model names (`newsletterSubscribers` →
 `newslettersubscribers`, `passwordResetToken` → `passwordresetokens`). Confirm
 exact names with `show collections` in your target DB. Deployed Production **and

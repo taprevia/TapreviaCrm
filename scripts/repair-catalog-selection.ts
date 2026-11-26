@@ -53,6 +53,7 @@ const KIND_BY_PRODUCT: Record<string, string> = {
   BUSINESS_PROFILE_STANDEE: 'standee',
   ALL_IN_ONE_STANDEE_3: 'standee',
   ALL_IN_ONE_STANDEE_4: 'standee',
+  TWO_PROFILE_STANDEE: 'standee',
   GOOGLE_REVIEW_NFC_PLATE: 'review',
 };
 
@@ -67,6 +68,7 @@ const PRICE_BY_PRODUCT: Record<string, number> = {
   BUSINESS_PROFILE_STANDEE: 249900,
   ALL_IN_ONE_STANDEE_3: 399900,
   ALL_IN_ONE_STANDEE_4: 499900,
+  TWO_PROFILE_STANDEE: 0,
   GOOGLE_REVIEW_NFC_PLATE: 299900,
 };
 
@@ -76,8 +78,14 @@ const CATEGORY_MAP: Record<string, string> = {
   plate: 'card',
 };
 
-function canonicalItem(id: string, index: number) {
+const legacyProductIds = ALL_PRODUCT_IDS.filter((id) => id !== 'TWO_PROFILE_STANDEE');
+
+function canonicalItem(id: string) {
   const def = PRODUCT_CATALOG[id as keyof typeof PRODUCT_CATALOG];
+  const sortOrder =
+    id === 'TWO_PROFILE_STANDEE'
+      ? legacyProductIds.length + 1
+      : legacyProductIds.indexOf(id as (typeof legacyProductIds)[number]) + 1;
   return {
     slug: id.toLowerCase().replace(/_/g, '-'),
     name: def.name,
@@ -88,7 +96,7 @@ function canonicalItem(id: string, index: number) {
     currency: 'INR',
     imageUrl: '',
     active: true,
-    sortOrder: index + 1,
+    sortOrder,
   };
 }
 
@@ -97,8 +105,8 @@ async function main() {
   await mongoose.connect(MONGODB_URI);
   let inserted = 0;
   let existing = 0;
-  for (const [index, id] of ALL_PRODUCT_IDS.entries()) {
-    const item = canonicalItem(id, index);
+  for (const id of ALL_PRODUCT_IDS) {
+    const item = canonicalItem(id);
     const found = await CatalogProduct.findOne({ slug: item.slug }).select('_id active').lean<{ _id: unknown; active?: boolean } | null>();
     if (found) {
       existing += 1;

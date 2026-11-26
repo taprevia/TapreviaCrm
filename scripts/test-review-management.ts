@@ -1580,29 +1580,44 @@ async function main() {
   });
 
   // ── 9. Public review + backward compatibility ────────────────────────────
-  await check('public: legacy review routes remain reachable but fail closed', async () => {
-    for (const alias of ['premium-review', 'grc-review', 'plate-review']) {
+  await check('public: legacy review routes redirect directly to the assigned Google destination', async () => {
+    for (const [alias, expected] of [
+      ['premium-review', 'https://example.test/only-this-card'],
+      ['grc-review', 'https://example.test/legacy-grc-review'],
+      ['plate-review', 'https://example.test/legacy-plate-review'],
+    ] as const) {
       const page = await api('GET', `/review/${alias}`);
-      ok(page.status === 200, `${alias} page ${page.status}`);
-      ok(unavailablePage(page.text), `${alias} unexpectedly published`);
+      const location = page.headers.get('location');
+      ok(page.status === 307, `${alias} page ${page.status}`);
+      ok(location === expected, `${alias} location ${location}`);
     }
     const suggestions = await api('POST', '/api/public/reviews/premium-review/suggestions', {
       body: { language: 'English', length: 'short' },
     });
-    ok(suggestions.status === 404, `legacy suggestions ${suggestions.status}`);
+    ok(suggestions.status === 200, `legacy suggestions ${suggestions.status}`);
   });
-  await check('public: lower-tier, removed and inactive hosts are denied', async () => {
-    for (const alias of ['lower-review', 'mixed-lower-review', 'removed-review', 'inactive-review']) {
+  await check('public: lower-tier and removed hosts keep the Google fallback; inactive stays hidden', async () => {
+    for (const [alias, expected] of [
+      ['lower-review', 'https://example.test/legacy-lower-review'],
+      ['mixed-lower-review', 'https://example.test/legacy-mixed-lower-review'],
+      ['removed-review', 'https://example.test/legacy-removed-review'],
+    ] as const) {
       const page = await api('GET', `/review/${alias}`);
-      ok(page.status === 200 || page.status === 404, `${alias} status ${page.status}`);
-      if (page.status === 200) ok(unavailablePage(page.text), `${alias} rendered without entitlement`);
+      const location = page.headers.get('location');
+      ok(page.status === 307, `${alias} page ${page.status}`);
+      ok(location === expected, `${alias} location ${location}`);
     }
+    const inactive = await api('GET', '/review/inactive-review');
+    ok(
+      inactive.status === 404 || (inactive.status === 200 && unavailablePage(inactive.text)),
+      `inactive-review status ${inactive.status}`
+    );
     const suggestions = await api('POST', '/api/public/reviews/mixed-lower-review/suggestions', {
       body: { language: 'English', length: 'short' },
     });
     ok([404, 403].includes(suggestions.status), `lower suggestions ${suggestions.status}`);
   });
-  await check('public: central/hybrid gate behavior', async () => {
+  await check('public: central/hybrid gate behavior and disabled Google fallback', async () => {
     const central = await api('GET', '/review/central-review');
     const hybrid = await api('GET', '/review/hybrid-review');
     if (EXPECT_GATE) {
@@ -1619,23 +1634,39 @@ async function main() {
       });
       ok(hybridSuggestions.status === 200, `gate ON hybrid suggestions ${hybridSuggestions.status}`);
     } else {
-      ok(unavailablePage(central.text), 'gate OFF central did not stay legacy');
-      ok(unavailablePage(hybrid.text), 'gate OFF hybrid did not stay legacy');
+      const centralLocation = central.headers.get('location');
+      const hybridLocation = hybrid.headers.get('location');
+      ok(
+        central.status === 307 && centralLocation === 'https://example.test/legacy-central-review',
+        `gate OFF central ${central.status} ${centralLocation}`
+      );
+      ok(
+        hybrid.status === 307 && hybridLocation === 'https://example.test/hybrid-override',
+        `gate OFF hybrid ${hybrid.status} ${hybridLocation}`
+      );
       const suggestions = await api('POST', '/api/public/reviews/central-review/suggestions', {
         body: { language: 'English', length: 'medium' },
       });
-      ok(suggestions.status === 404, `gate OFF central suggestions ${suggestions.status}`);
+      ok(suggestions.status === 200, `gate OFF central suggestions ${suggestions.status}`);
     }
   });
-  await check('public: missing/invalid central settings fail closed', async () => {
+  await check('public: missing/invalid central settings keep the stored Google fallback', async () => {
     const fallback = await api('GET', '/review/fallback-review');
     const invalid = await api('GET', '/review/invalid-central-review');
-    ok(fallback.status === 200 && unavailablePage(fallback.text), 'fallback page published');
-    ok(invalid.status === 200 && unavailablePage(invalid.text), 'invalid central page published');
+    const fallbackLocation = fallback.headers.get('location');
+    const invalidLocation = invalid.headers.get('location');
+    ok(
+      fallback.status === 307 && fallbackLocation === 'https://example.test/legacy-fallback-review',
+      `fallback ${fallback.status} ${fallbackLocation}`
+    );
+    ok(
+      invalid.status === 307 && invalidLocation === 'https://example.test/legacy-invalid-central-review',
+      `invalid central ${invalid.status} ${invalidLocation}`
+    );
     const fallbackSuggestions = await api('POST', '/api/public/reviews/fallback-review/suggestions', {
       body: { language: 'English', length: 'short' },
     });
-    ok(fallbackSuggestions.status === 404, `fallback suggestions ${fallbackSuggestions.status}`);
+    ok(fallbackSuggestions.status === 200, `fallback suggestions ${fallbackSuggestions.status}`);
   });
   await check('public: copy event records and is idempotent when central is published', async () => {
     if (!EXPECT_GATE) {
@@ -1664,7 +1695,7 @@ async function main() {
     const after = await db.collection('reviewrotationevents').countDocuments({ copyId: /^suite-copy-/ });
     ok(after === before + 1, `copy event count ${before} -> ${after}`);
   });
-  await check('compatibility: aliases, templates, rotation history and reviewAssistant survive', async () => {
+  await check('compatibility: aliases, templates, rotation history and Google fallback survive', async () => {
     const before = await rawCard(cards.connectorCard._id);
     const templatesBefore = await ReviewTemplate.countDocuments({});
     const eventsBefore = await ReviewRotationEvent.countDocuments({ businessId: users.connector._id });
@@ -1677,7 +1708,15 @@ async function main() {
     ok((await ReviewRotationEvent.countDocuments({ businessId: users.connector._id })) === eventsBefore, 'rotation history changed');
     connectorRevision += 1;
     const page = await api('GET', '/review/api-review');
-    ok(page.status === 200, 'existing public review route broke');
+    if (EXPECT_GATE) {
+      ok(page.status === 200, 'existing public review route broke');
+    } else {
+      const location = page.headers.get('location');
+      ok(
+        page.status === 307 && location === 'https://example.test/legacy-api-review',
+        `api-review ${page.status} ${location}`
+      );
+    }
     const profile = await api('GET', '/profile/api-review');
     ok(profile.status === 200, 'existing public profile route broke');
   });

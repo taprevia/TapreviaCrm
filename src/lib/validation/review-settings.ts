@@ -177,6 +177,8 @@ export const reviewProductConnectionSchema = z
     overrides: reviewProductOverridesSchema.optional(),
     destination: reviewProductDestinationSchema.optional(),
     revision: z.number().int().min(0).optional(),
+    // TWO_PROFILE_STANDEE slot CAS token. Existing products keep `revision`.
+    slotRevision: z.number().int().min(0).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

@@ -665,9 +665,12 @@ async function main() {
       ok(res.status === 200 && res.text.includes(UNAVAILABLE), `${slug} was not blocked`);
     }
     const human = await api('GET', '/standee-cafe/standee');
-    ok(human.status === 200, `human standee URL ${human.status}`);
+    ok(
+      human.status === 307 && human.location?.includes('/r/standee-owner-1'),
+      `human standee URL ${human.status} ${human.location}`
+    );
   });
-  await check('redirects: ineligible standees keep the old destination when central is ON', async () => {
+  await check('redirects: removed keeps Google fallback; suspended stays hidden when central is ON', async () => {
     if (!EXPECT_CENTRAL) return;
     const removed = await api('GET', '/r/standee-removed-1');
     ok(
@@ -675,10 +678,7 @@ async function main() {
       `removed ${removed.status} ${removed.location}`
     );
     const suspended = await api('GET', '/r/standee-suspended-1');
-    ok(
-      suspended.status === 307 && suspended.location === 'https://example.test/suspended-standee-google',
-      `suspended ${suspended.status} ${suspended.location}`
-    );
+    ok(suspended.status === 404, `suspended ${suspended.status} ${suspended.location}`);
   });
 
   // ── Public APIs ───────────────────────────────────────────────────────
@@ -1108,11 +1108,17 @@ async function main() {
     }).lean();
     ok(event, 'standee generation analytics missing');
   });
-  await check('backward compatibility: existing Cards remain unchanged', async () => {
-    const page = await api('GET', '/review/standee-cross-card');
-    ok(page.status === 200 && page.text.includes(UNAVAILABLE), 'Card review page published without central');
-    const lower = await api('GET', '/review/standee-lower-card');
-    ok(lower.status === 200 && lower.text.includes(UNAVAILABLE), 'lower Card lost restriction');
+  await check('backward compatibility: existing Cards keep their Google fallback and stored settings', async () => {
+    for (const [alias, expected] of [
+      ['standee-cross-card', 'https://example.test/standee-cross-card'],
+      ['standee-lower-card', 'https://example.test/standee-lower-card'],
+    ] as const) {
+      const page = await api('GET', `/review/${alias}`);
+      ok(
+        page.status === 307 && page.location === expected,
+        `${alias} ${page.status} ${page.location}`
+      );
+    }
     const card = (await Card.findById(cards.cardReview._id).lean()) as Record<string, unknown>;
     ok((card.reviewAssistant as { enabled?: boolean } | undefined)?.enabled === true, 'Card reviewAssistant changed');
     ok(card.urlAlias === 'standee-cross-card', 'Card alias changed');

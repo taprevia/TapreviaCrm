@@ -57,6 +57,36 @@ export const updateCatalogSchema = catalogBase.partial();
 /** Material options for NFC cards. */
 export const cardMaterialSchema = z.enum(['pvc', 'metal', 'wooden']);
 
+const twoProfilePlatformSchema = z.enum([
+  'instagram',
+  'facebook',
+  'whatsapp',
+  'google_review',
+]);
+
+const operationKeySchema = z
+  .string()
+  .trim()
+  .min(8, 'Invalid operation key')
+  .max(120, 'Invalid operation key')
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid operation key');
+
+const twoProfileConfirmationSchema = z
+  .object({
+    customerName: z.string().trim().min(1).max(120),
+    customerEmail: z.string().trim().email().max(254).optional(),
+    productName: z.string().trim().min(1).max(120),
+    platforms: z.array(twoProfilePlatformSchema).length(2),
+    acknowledged: z.literal(true),
+  })
+  .strict();
+
+const twoProfileAssignmentFields = {
+  // ONLY valid for TWO_PROFILE_STANDEE; rejected for every existing product.
+  operationKey: operationKeySchema.optional(),
+  confirmation: twoProfileConfirmationSchema.optional(),
+};
+
 export const assignProductSchema = z.object({
   catalogProductId: objectIdSchema,
   quantity: z.number().int().min(1).max(99).default(1),
@@ -72,11 +102,13 @@ export const assignProductSchema = z.object({
   // PVC is legacy-only: existing records remain readable, but it cannot be
   // selected for a new assignment. Omitted material stays unset.
   material: z.enum(['metal', 'wooden']).optional(),
+  ...twoProfileAssignmentFields,
 });
 
 export type CreateCatalogInput = z.infer<typeof createCatalogSchema>;
 export type UpdateCatalogInput = z.infer<typeof updateCatalogSchema>;
 export type AssignProductInput = z.infer<typeof assignProductSchema>;
+export type TwoProfileConfirmationInput = z.infer<typeof twoProfileConfirmationSchema>;
 export type CardMaterial = z.infer<typeof cardMaterialSchema>;
 
 /**
@@ -92,6 +124,7 @@ export const addStandeeSchema = z.object({
   quantity: z.number().int().min(1).max(99).default(1),
   platforms: z.array(z.string()).max(8).optional(),
   notes: z.string().max(500).optional(),
+  ...twoProfileAssignmentFields,
 });
 
 export type AddStandeeInput = z.infer<typeof addStandeeSchema>;

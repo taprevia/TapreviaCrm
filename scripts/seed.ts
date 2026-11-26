@@ -50,6 +50,7 @@ const KIND_BY_PRODUCT: Record<ProductId, string> = {
   BUSINESS_PROFILE_STANDEE: 'standee',
   ALL_IN_ONE_STANDEE_3: 'standee',
   ALL_IN_ONE_STANDEE_4: 'standee',
+  TWO_PROFILE_STANDEE: 'standee',
   GOOGLE_REVIEW_NFC_PLATE: 'review',
 };
 
@@ -74,6 +75,7 @@ function buildDefaultCatalogItems(): Array<Record<string, unknown>> {
       BUSINESS_PROFILE_STANDEE: 249900,
       ALL_IN_ONE_STANDEE_3: 399900,
       ALL_IN_ONE_STANDEE_4: 499900,
+      TWO_PROFILE_STANDEE: 0,
       GOOGLE_REVIEW_NFC_PLATE: 299900,
     };
     return priceTable[id] ?? 99900;
@@ -86,7 +88,15 @@ function buildDefaultCatalogItems(): Array<Record<string, unknown>> {
     plate: 'card',
   };
 
-  return ALL_PRODUCT_IDS.map((id, index) => {
+  // Existing products keep their original 1–11 order; the new product is
+  // appended so re-seeding never reorders an existing catalog entry.
+  const legacyIds = ALL_PRODUCT_IDS.filter((id) => id !== 'TWO_PROFILE_STANDEE');
+  const sortOrderFor = (id: string) =>
+    id === 'TWO_PROFILE_STANDEE'
+      ? legacyIds.length + 1
+      : legacyIds.indexOf(id as (typeof legacyIds)[number]) + 1;
+
+  return ALL_PRODUCT_IDS.map((id) => {
     const def = PRODUCT_CATALOG[id];
     return {
       slug: toSlug(id),
@@ -94,8 +104,9 @@ function buildDefaultCatalogItems(): Array<Record<string, unknown>> {
       category: categoryMap[def.category] ?? 'card',
       kind: KIND_BY_PRODUCT[id] ?? 'profile',
       priceMinor: priceFor(id),
+      currency: 'INR',
       active: true,
-      sortOrder: index + 1,
+      sortOrder: sortOrderFor(id),
       description: def.description,
     };
   });

@@ -94,6 +94,8 @@ export const standeeSlotConfigSchema = z.object({
   destinationUrl: safeUrl,
   // Optional platform label override for display only (destination type).
   label: z.string().max(100).optional(),
+  // Required for TWO_PROFILE_STANDEE only; ignored by all existing products.
+  revision: z.number().int().min(0).optional(),
 });
 
 // ─── Generic Config Update (any product type) ──────────────────────────────

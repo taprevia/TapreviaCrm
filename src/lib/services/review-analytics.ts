@@ -21,6 +21,7 @@ import AnalyticsLog from '@/models/AnalyticsLog';
 import ReviewRotationEvent from '@/models/ReviewRotationEvent';
 import { getProductCapabilities } from '@/config/products';
 import { resolveCanonicalProductId } from '@/lib/services/product-identity';
+import { standeeGrantsReview } from '@/lib/services/two-profile-standee';
 import { resolveProductTitle } from '@/lib/services/product-title';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -113,7 +114,18 @@ function emptyCounts(): ReviewAnalyticsCounts {
   };
 }
 
-function grantsReview(slug: string | undefined): boolean {
+function grantsReview(
+  slug: string | undefined,
+  standee?: {
+    productKey?: unknown;
+    maxProfiles?: unknown;
+    fixedProfiles?: unknown;
+    cardId?: unknown;
+    panelQr?: { qrId?: string };
+    socialQrs?: Array<{ qrId?: string; platform?: string; revision?: number }>;
+  } | null
+): boolean {
+  if (standeeGrantsReview(slug, standee ?? null)) return true;
   const productId = resolveCanonicalProductId(slug);
   if (!productId) return false;
   return getProductCapabilities(productId).includes('review_ai_suggestions');
@@ -159,7 +171,7 @@ async function listOwnedHosts(userId: string): Promise<HostBase[]> {
       reviewAssistant?: { enabled?: boolean } | null;
     }>>,
     Standee.find({ userId })
-      .select('_id name displayName routeSlug productKey')
+      .select('_id name displayName routeSlug productKey maxProfiles fixedProfiles cardId panelQr socialQrs')
       .limit(200)
       .lean() as unknown as Promise<Array<{
       _id: unknown;
@@ -167,6 +179,11 @@ async function listOwnedHosts(userId: string): Promise<HostBase[]> {
       displayName?: string;
       routeSlug?: string;
       productKey?: string;
+      maxProfiles?: number;
+      fixedProfiles?: string[];
+      cardId?: unknown;
+      panelQr?: { qrId?: string };
+      socialQrs?: Array<{ qrId?: string; platform?: string; revision?: number }>;
     }>>,
     UserProduct.find({ userId, status: 'active' })
       .select('cardId standeeId catalogProductId')
@@ -219,7 +236,7 @@ async function listOwnedHosts(userId: string): Promise<HostBase[]> {
   for (const standee of standees) {
     const hostKey = `standee:${String(standee._id)}`;
     const assignment = assignmentByHost.get(hostKey);
-    const reviewCapable = grantsReview(assignment?.catalogProductId?.slug);
+    const reviewCapable = grantsReview(assignment?.catalogProductId?.slug, standee);
     out.push({
       hostKey,
       hostType: 'standee',

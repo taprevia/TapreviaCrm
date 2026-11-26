@@ -11,6 +11,17 @@ const StandeeSocialQrSchema = new Schema(
     // so each slot of each standee is independently configurable and survives
     // physical asset replacement.
     destinationUrl: { type: String, default: '' },
+    // Additive optimistic-concurrency token. No default and not globally
+    // required: only newly assigned TWO_PROFILE_STANDEE slots initialize it to
+    // 0. Existing standees are never backfilled or populated on load/save.
+    revision: {
+      type: Number,
+      validate: {
+        validator: (value: unknown) =>
+          typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+        message: 'Slot revision must be a non-negative safe integer',
+      },
+    },
   },
   { _id: false }
 );

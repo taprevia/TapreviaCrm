@@ -39,6 +39,8 @@ interface SocialQrEntry {
   platform: string;
   label: string;
   destinationUrl?: string;
+  /** Per-slot CAS token (TWO_PROFILE_STANDEE only). */
+  revision?: number;
 }
 
 interface StandeeInstance {
@@ -89,6 +91,8 @@ export default function StandeeManager({ assignmentId }: { assignmentId?: string
   const [accessDenied, setAccessDenied] = useState(false);
   // Slot destination values: key = `${assignmentId}:${slotIndex}`
   const [values, setValues] = useState<Record<string, string>>({});
+  // Per-slot CAS revisions (TWO_PROFILE_STANDEE only), refreshed after each save.
+  const [slotRevisions, setSlotRevisions] = useState<Record<string, number>>({});
   // Public display names: key = assignmentId
   const [displayNames, setDisplayNames] = useState<Record<string, string>>({});
   const [savingSlot, setSavingSlot] = useState<string | null>(null);
@@ -135,14 +139,19 @@ export default function StandeeManager({ assignmentId }: { assignmentId?: string
       // Pre-populate slot values with current destinations.
       const next: Record<string, string> = {};
       const nextNames: Record<string, string> = {};
+      const nextRevisions: Record<string, number> = {};
       for (const p of standees) {
         nextNames[p.assignmentId] = p.instance?.displayName ?? '';
         (p.instance?.socialQrs ?? []).forEach((qr, idx) => {
           next[`${p.assignmentId}:${idx}`] = qr.destinationUrl ?? '';
+          if (typeof qr.revision === 'number') {
+            nextRevisions[`${p.assignmentId}:${idx}`] = qr.revision;
+          }
         });
       }
       setValues(next);
       setDisplayNames(nextNames);
+      setSlotRevisions(nextRevisions);
     } catch {
       setError('An error occurred while loading standees');
     } finally {
@@ -176,19 +185,35 @@ export default function StandeeManager({ assignmentId }: { assignmentId?: string
       return;
     }
 
+    // TWO_PROFILE_STANDEE guards each slot with its own revision. Other
+    // standees keep the existing destination-only payload unchanged.
+    const isTwoProfile = row.instance?.productKey === 'TWO_PROFILE_STANDEE';
+    const currentRevision = slotRevisions[key];
+    if (isTwoProfile && typeof currentRevision !== 'number') {
+      setMessage({ type: 'error', text: 'Slot revision is unavailable. Refresh and try again.' });
+      return;
+    }
+
     setSavingSlot(key);
     try {
       const res = await fetch(`/api/my/products/${row.assignmentId}/config`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          slotConfig: { slot: idx + 1, destinationUrl: url },
+          slotConfig: {
+            slot: idx + 1,
+            destinationUrl: url,
+            ...(isTwoProfile ? { revision: currentRevision } : {}),
+          },
         }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         setMessage({ type: 'error', text: json?.error ?? 'Failed to save slot' });
         return;
+      }
+      if (isTwoProfile && typeof json?.standee?.revision === 'number') {
+        setSlotRevisions((prev) => ({ ...prev, [key]: json.standee.revision }));
       }
       setMessage({
         type: 'success',
@@ -434,7 +459,12 @@ onClick={() => copy(publicPanelUrl, inst.id)}
                 </div>
                 {Array.from({ length: slotCount }).map((_, idx) => {
                   const slot = slots[idx];
-                  const platform = fixed[idx] ?? slot?.platform ?? '';
+                  // Two-profile slots are immutable and store their platform on
+                  // the slot itself; other standees keep the fixed-profile map.
+                  const platform =
+                    inst.productKey === 'TWO_PROFILE_STANDEE'
+                      ? (slot?.platform ?? '')
+                      : (fixed[idx] ?? slot?.platform ?? '');
                   const key = slotKey(row, idx);
                   return (
                     <div key={key} className="rounded-xl border border-line-subtle p-3.5 space-y-2">

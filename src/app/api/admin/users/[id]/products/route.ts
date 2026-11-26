@@ -1,10 +1,13 @@
 import { NextRequest } from 'next/server';
 import { connectDB } from '@/lib/db';
 import { requireAdminStrict } from '@/lib/auth';
-import { fail, ok } from '@/lib/api';
+import { fail, ok, rateLimitFailure } from '@/lib/api';
 import { assignProductSchema } from '@/lib/validation/catalog';
 import { assignUserProduct } from '@/lib/services/user-product-assignment';
+import { assignTwoProfileStandee } from '@/lib/services/assignment-idempotency';
 import { resolveProductTitle } from '@/lib/services/product-title';
+import { TWO_PROFILE_STANDEE_SLUG } from '@/lib/services/two-profile-standee';
+import { check } from '@/lib/rate-limit';
 import User from '@/models/User';
 import CatalogProduct from '@/models/CatalogProduct';
 import UserProduct from '@/models/UserProduct';
@@ -109,6 +112,30 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
     if (!item.active) {
       return fail(400, 'BAD_REQUEST', 'Catalog product is inactive');
+    }
+
+    if (item.slug === TWO_PROFILE_STANDEE_SLUG) {
+      const limit = await check(`admin-two-profile-assign:${admin.user._id}`, 10, 60_000);
+      const limited = rateLimitFailure(limit, 'Too many two-profile standee assignments');
+      if (limited) return limited;
+
+      const result = await assignTwoProfileStandee({
+        user,
+        catalogItem: item,
+        quantity: parsed.data.quantity,
+        notes: parsed.data.notes,
+        assignedBy: admin.user._id,
+        operationKey: parsed.data.operationKey ?? '',
+        confirmation: parsed.data.confirmation,
+        platforms: parsed.data.platforms,
+        customerNameForBinding: user.name,
+        customerEmailForBinding: user.email,
+      });
+      if (!result.ok) {
+        const code = result.status === 409 ? 'CONFLICT' : result.status === 503 ? 'UNAVAILABLE' : 'BAD_REQUEST';
+        return fail(result.status, code, result.error);
+      }
+      return ok(result.data, result.status);
     }
 
     const result = await assignUserProduct({

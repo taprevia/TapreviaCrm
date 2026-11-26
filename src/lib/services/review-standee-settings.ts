@@ -38,6 +38,7 @@ import {
 } from '@/lib/services/review-settings-resolver';
 import { getReviewLanguageOptions } from '@/lib/services/review-templates';
 import { resolveProductTitle } from '@/lib/services/product-title';
+import { standeeGrantsReview } from '@/lib/services/two-profile-standee';
 import type { IReviewAssistantConfig } from '@/types';
 
 export const GOOGLE_REVIEW_STANDEE_SLUG = 'google-review-standee';
@@ -50,10 +51,16 @@ export interface StandeeReviewRecord {
   routeSlug?: string;
   uid?: string;
   productKey?: string;
+  maxProfiles?: number;
+  fixedProfiles?: string[];
+  cardId?: unknown;
+  panelQr?: { qrId?: string };
   socialQrs?: Array<{
+    qrId?: string;
     platform?: string;
     destinationUrl?: string;
     label?: string;
+    revision?: number;
   }>;
   reviewSettingsSource?: unknown;
   reviewSettingsVersion?: number;
@@ -82,7 +89,11 @@ export function isGoogleReviewStandeeSlug(slug: string | undefined): boolean {
   return (slug ?? '').trim().toLowerCase() === GOOGLE_REVIEW_STANDEE_SLUG;
 }
 
-export function standeeProductGrantsReview(slug: string | undefined): boolean {
+export function standeeProductGrantsReview(
+  slug: string | undefined,
+  standee?: StandeeReviewRecord | null
+): boolean {
+  if (standeeGrantsReview(slug, standee ?? null)) return true;
   const productId = resolveCanonicalProductId(slug);
   if (!productId) return false;
   return getProductCapabilities(productId).includes('review_ai_suggestions');
@@ -240,7 +251,7 @@ export async function resolveStandeeReviewProduct(
   // Capability-based host check: All In One 3/4 declare Google Review support
   // and must be able to use the same assistant. A configured Google review
   // slot is still required below.
-  if (!standeeProductGrantsReview(slug)) {
+  if (!standeeProductGrantsReview(slug, standee)) {
     return null;
   }
 
@@ -301,7 +312,7 @@ export async function resolveStandeeReviewHost(
     ],
   })
     .select(
-      '_id userId name displayName routeSlug uid productKey socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
+      '_id userId name displayName routeSlug uid productKey maxProfiles fixedProfiles cardId panelQr socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
     )
     .lean()) as unknown as StandeeReviewRecord | null;
   if (!standee) return null;

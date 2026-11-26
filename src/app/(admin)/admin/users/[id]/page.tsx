@@ -41,6 +41,41 @@ const CATEGORY_LABEL: Record<string, string> = {
   other: 'Other',
 };
 
+// TWO_PROFILE_STANDEE is the only product with admin-selected immutable slots.
+const TWO_PROFILE_STANDEE_SLUG = 'two-profile-standee';
+const TWO_PROFILE_STANDEE_NAME = '2 Profile Standee';
+const TWO_PROFILE_PLATFORM_IDS = ['instagram', 'facebook', 'whatsapp', 'google_review'] as const;
+
+function isTwoProfileCatalogItem(item?: CatalogProductLite | null): boolean {
+  return item?.slug === TWO_PROFILE_STANDEE_SLUG;
+}
+
+function standeePlatformName(id: string): string {
+  return STANDEE_PLATFORMS.find((p) => p.id === id)?.name ?? id;
+}
+
+function hasValidTwoProfilePlatforms(platforms: string[]): boolean {
+  return (
+    platforms.length === 2 &&
+    new Set(platforms).size === 2 &&
+    platforms.every((id) => TWO_PROFILE_PLATFORM_IDS.some((allowed) => allowed === id))
+  );
+}
+
+function newTwoProfileOperationKey(): string {
+  try {
+    const uuid = globalThis.crypto?.randomUUID?.();
+    if (uuid) return uuid;
+  } catch {
+    // Fall through to a non-crypto key when randomUUID is unavailable.
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isUsableCustomerEmail(email?: string): boolean {
+  return Boolean(email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()));
+}
+
 interface UserData {
   _id: string;
   name: string;
@@ -243,6 +278,9 @@ export default function AdminUserDetailPage() {
   const [assignError, setAssignError] = useState('');
   const [assigning, setAssigning] = useState(false);
   const [assignResult, setAssignResult] = useState<AssignSuccessState | null>(null);
+  // Confirmation key is minted once per opened confirmation and reused for retries.
+  const [showTwoProfileConfirm, setShowTwoProfileConfirm] = useState(false);
+  const [twoProfileOperationKey, setTwoProfileOperationKey] = useState('');
 
   const [replaceTarget, setReplaceTarget] = useState<{ userProductId: string; currentUid: string; slug: string; routeSlug?: string } | null>(null);
   const [replaceUid, setReplaceUid] = useState('');
@@ -292,6 +330,9 @@ export default function AdminUserDetailPage() {
 
   useEffect(() => {
     setShowAllCards(false);
+    // A different customer invalidates any pending confirmed operation.
+    setShowTwoProfileConfirm(false);
+    setTwoProfileOperationKey('');
   }, [userId]);
 
   // Resolve the configured origin after mount. This keeps server/client initial
@@ -512,6 +553,8 @@ export default function AdminUserDetailPage() {
 
   const selectedCatalogItem = catalogItems.find((item) => item._id === assignForm.catalogProductId) || null;
   const selectedKind = selectedCatalogItem?.kind ?? 'card';
+  const isTwoProfileSelected = isTwoProfileCatalogItem(selectedCatalogItem);
+  const twoProfileSelectionValid = hasValidTwoProfilePlatforms(assignPlatforms);
 
   // Single-QR standees (Google Review, Business Profile, …) and all-in-one
   // standees declare fixed slot profiles — the admin cannot pick platforms.
@@ -527,6 +570,8 @@ export default function AdminUserDetailPage() {
     setAssignError('');
     setAssignResult(null);
     setAssignStandeeOnly(standeeOnly);
+    setTwoProfileOperationKey('');
+    setShowTwoProfileConfirm(false);
     setShowAssignModal(true);
     try {
       const catalogRes = await fetch('/api/admin/catalog');
@@ -543,9 +588,27 @@ export default function AdminUserDetailPage() {
   };
 
   const toggleAssignPlatform = (id: string) => {
-    setAssignPlatforms((prev) =>
-      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
-    );
+    setAssignPlatforms((prev) => {
+      if (isTwoProfileSelected) {
+        // Two distinct platforms in the order the admin picked them.
+        if (prev.includes(id)) return prev.filter((p) => p !== id);
+        if (prev.length >= 2) return prev;
+        return [...prev, id];
+      }
+      return prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id];
+    });
+    // Any selection change invalidates a previously confirmed payload.
+    setTwoProfileOperationKey('');
+  };
+
+  const openTwoProfileConfirmation = () => {
+    if (!user || !selectedCatalogItem || !twoProfileSelectionValid) {
+      setAssignError('Select exactly two different platforms for the two profile QR codes.');
+      return;
+    }
+    setAssignError('');
+    setTwoProfileOperationKey(newTwoProfileOperationKey());
+    setShowTwoProfileConfirm(true);
   };
 
   // Preview popup teardown — clears the success payload AND closes the modal so
@@ -571,6 +634,17 @@ export default function AdminUserDetailPage() {
     if (!user || !selectedCatalogItem) return;
     setAssignError('');
 
+    if (isTwoProfileSelected) {
+      if (!twoProfileSelectionValid) {
+        setAssignError('Select exactly two different platforms for the two profile QR codes.');
+        return;
+      }
+      if (!twoProfileOperationKey) {
+        setAssignError('Open the confirmation dialog before assigning this product.');
+        return;
+      }
+    }
+
     if (selectedCatalogItem.category === 'card' && !isCardCompatible(selectedKind)) {
       setAssignError(`Product kind '${selectedKind}' cannot be assigned to a card`);
       return;
@@ -591,6 +665,20 @@ export default function AdminUserDetailPage() {
           ...(selectedCatalogItem.category === 'card' && !assignWithoutCard ? { cardUid: assignForm.cardUid } : {}),
           ...(selectedCatalogItem.category === 'standee' && assignPlatforms.length > 0
             ? { platforms: assignPlatforms }
+            : {}),
+          ...(isTwoProfileSelected
+            ? {
+                operationKey: twoProfileOperationKey,
+                confirmation: {
+                  customerName: user.name,
+                  ...(isUsableCustomerEmail(user.email)
+                    ? { customerEmail: user.email.trim() }
+                    : {}),
+                  productName: TWO_PROFILE_STANDEE_NAME,
+                  platforms: [...assignPlatforms],
+                  acknowledged: true,
+                },
+              }
             : {}),
           notes: assignForm.notes,
         }),
@@ -619,6 +707,8 @@ export default function AdminUserDetailPage() {
         unbound: Boolean(data?.userProduct && !data?.card && selectedCatalogItem.category === 'card'),
       });
       setAssignError('');
+      setShowTwoProfileConfirm(false);
+      setTwoProfileOperationKey('');
       fetchPurchasedProducts();
       fetchUserDetail();
     } catch (error) {
@@ -1457,7 +1547,7 @@ export default function AdminUserDetailPage() {
           canonical product-assignment flow above. */}
 
       <Modal
-        isOpen={showAssignModal}
+        isOpen={showAssignModal && !showTwoProfileConfirm}
         onClose={() => setShowAssignModal(false)}
         title={assignStandeeOnly ? 'Add Standee' : 'Assign Product'}
         className="bg-bg-raised text-ink ring-1 ring-line-subtle shadow-pop [&>div]:border-line-subtle [&_h2]:text-ink [&_button]:text-ink-faint hover:[&_button]:text-ink hover:[&_button]:bg-white/5"
@@ -1573,14 +1663,26 @@ export default function AdminUserDetailPage() {
                     item?.category === 'standee' && item.slug
                       ? getFixedStandeeProfiles(item.slug)
                       : null;
-                  setAssignForm({ ...assignForm, catalogProductId: id, cardUid: '' });
-                  // Fixed-profile standees lock the platform list; everything
+                  const twoProfile = isTwoProfileCatalogItem(item);
+                  setAssignForm({
+                    ...assignForm,
+                    catalogProductId: id,
+                    cardUid: '',
+                    // The server requires exactly one two-profile standee per operation.
+                    quantity: twoProfile ? '1' : assignForm.quantity,
+                  });
+                  // Fixed-profile standees lock the platform list; two-profile
+                  // standees start with an empty ordered selection; everything
                   // else defaults the free platform selection to all options.
                   setAssignPlatforms(
-                    preset
-                      ? preset.profiles
-                      : STANDEE_PLATFORMS.map((p) => p.id as string)
+                    twoProfile
+                      ? []
+                      : preset
+                        ? preset.profiles
+                        : STANDEE_PLATFORMS.map((p) => p.id as string)
                   );
+                  setTwoProfileOperationKey('');
+                  setShowTwoProfileConfirm(false);
                 }}
                 className="w-full rounded-lg border border-line bg-field px-3 py-2.5 text-sm text-ink hover:border-line-strong focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/25 transition-all duration-200"
               >
@@ -1652,7 +1754,53 @@ export default function AdminUserDetailPage() {
 
           {selectedCatalogItem?.category === 'standee' && (
             <div className="rounded-lg border border-line-subtle bg-field p-3.5">
-              {standeePreset ? (
+              {isTwoProfileSelected ? (
+                <div className="space-y-2.5">
+                  <p className="text-sm font-medium text-ink-mute">
+                    Profile QR Platforms — select exactly two, in order
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {STANDEE_PLATFORMS.map((platform) => {
+                      const picked = assignPlatforms.includes(platform.id);
+                      const blocked = !picked && assignPlatforms.length >= 2;
+                      return (
+                        <label
+                          key={platform.id}
+                          className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-ink cursor-pointer hover:bg-white/5 transition-colors ${
+                            blocked ? 'opacity-50 cursor-not-allowed hover:bg-transparent' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={picked}
+                            disabled={blocked}
+                            onChange={() => toggleAssignPlatform(platform.id)}
+                            className="h-4 w-4 rounded border-line-strong text-accent-600 focus:ring-accent-500"
+                          />
+                          {platform.name}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[0, 1].map((slotIndex) => (
+                      <span
+                        key={slotIndex}
+                        className="rounded-md bg-white/5 px-2 py-1 text-xs text-ink"
+                      >
+                        <span className="text-ink-faint">Profile {slotIndex + 1}:</span>{' '}
+                        {assignPlatforms[slotIndex]
+                          ? standeePlatformName(assignPlatforms[slotIndex])
+                          : 'Not selected'}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-xs text-ink-faint">
+                    Exactly two different platforms are required. Their order becomes Profile 1 and
+                    Profile 2 and cannot be changed after assignment.
+                  </p>
+                </div>
+              ) : standeePreset ? (
                 <div>
                   <p className="text-sm font-medium text-ink-mute mb-1.5">
                     Standee QR Platform
@@ -1711,7 +1859,8 @@ export default function AdminUserDetailPage() {
                   max="99"
                   value={assignForm.quantity}
                   onChange={(e) => setAssignForm({ ...assignForm, quantity: e.target.value })}
-                  className="bg-field border-line text-ink placeholder:text-ink-faint hover:border-line-strong focus:border-accent-500 focus:ring-accent-500/25"
+                  disabled={isTwoProfileSelected}
+                  className="bg-field border-line text-ink placeholder:text-ink-faint hover:border-line-strong focus:border-accent-500 focus:ring-accent-500/25 disabled:opacity-60"
                 />
               </div>
               <div className="flex items-end pb-1">
@@ -1729,10 +1878,11 @@ export default function AdminUserDetailPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setShowAssignModal(false)}>Cancel</Button>
             <Button
-              onClick={handleAssignProduct}
+              onClick={isTwoProfileSelected ? openTwoProfileConfirmation : handleAssignProduct}
               isLoading={assigning}
               disabled={
                 !selectedCatalogItem ||
+                (isTwoProfileSelected && !twoProfileSelectionValid) ||
                 (selectedCatalogItem.category === 'card' &&
                   (!isCardCompatible(selectedKind) || (!assignWithoutCard && !assignForm.cardUid)))
               }
@@ -1743,6 +1893,57 @@ export default function AdminUserDetailPage() {
           </div>
         </div>
         )}
+      </Modal>
+
+      <Modal
+        isOpen={showTwoProfileConfirm}
+        onClose={() => setShowTwoProfileConfirm(false)}
+        title="Confirm 2 Profile Standee Assignment"
+        className="bg-bg-raised text-ink ring-1 ring-line-subtle shadow-pop [&>div]:border-line-subtle [&_h2]:text-ink [&_button]:text-ink-faint hover:[&_button]:text-ink hover:[&_button]:bg-white/5"
+      >
+        <div className="space-y-4">
+          {assignError && (
+            <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600 ring-1 ring-red-200">{assignError}</div>
+          )}
+          <dl className="space-y-2 rounded-lg border border-line-subtle bg-field p-3 text-sm">
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Customer</dt>
+              <dd className="text-right font-medium text-ink">{user.name}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Product</dt>
+              <dd className="text-right font-medium text-ink">
+                {selectedCatalogItem?.name ?? TWO_PROFILE_STANDEE_NAME}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Profile 1</dt>
+              <dd className="text-right font-medium text-ink">
+                {assignPlatforms[0] ? standeePlatformName(assignPlatforms[0]) : 'Not selected'}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Profile 2</dt>
+              <dd className="text-right font-medium text-ink">
+                {assignPlatforms[1] ? standeePlatformName(assignPlatforms[1]) : 'Not selected'}
+              </dd>
+            </div>
+          </dl>
+          <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-relaxed text-warn ring-1 ring-warn/25">
+            Once assigned, the selected platforms cannot be changed by the admin or customer. Only destination links can be updated.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              onClick={() => setShowTwoProfileConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleAssignProduct} isLoading={assigning}>
+              Confirm Assignment
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <Modal
