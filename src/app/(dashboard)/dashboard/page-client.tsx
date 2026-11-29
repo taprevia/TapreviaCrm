@@ -9,7 +9,7 @@
  * called (no flashes, no useless 403s).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CreditCard, Eye, Package } from 'lucide-react';
@@ -23,23 +23,12 @@ import { useOverviewData } from '@/components/dashboard/overview/use-overview-da
 import { VcardStripCard } from '@/components/dashboard/overview/vcard-strip';
 import { QuickActionsCard } from '@/components/dashboard/overview/quick-actions';
 import { MyProductsCard } from '@/components/dashboard/overview/my-products';
+import type { DashboardProduct } from '@/components/dashboard/overview/my-products';
 import { resolveProductManageHref } from '@/lib/product-route';
 import type { CapabilityId } from '@/config/capabilities';
 
 interface DashboardOverviewProps {
   capabilities: CapabilityId[];
-}
-
-/** Minimal slice of GET /api/my/products used for header product awareness. */
-interface OverviewProduct {
-  assignmentId: string;
-  productTitle?: string;
-  catalogProduct: { name?: string; category?: string; kind?: string } | null;
-  instanceType: 'card' | 'standee' | null;
-  instance?: {
-    id?: string | null;
-    socialQrs?: readonly unknown[] | null;
-  } | null;
 }
 
 export default function DashboardOverview({ capabilities }: DashboardOverviewProps) {
@@ -52,26 +41,57 @@ export default function DashboardOverview({ capabilities }: DashboardOverviewPro
     setGreeting(greetingForHour(new Date().getHours()));
   }, []);
 
-  // Product awareness for the header — the same endpoint the My Products card
-  // uses (no new API). Only a customer with EXACTLY ONE card assignment gets a
-  // precise Configure target; never the "first card".
-  const [overviewProducts, setOverviewProducts] = useState<OverviewProduct[] | null>(null);
+  // Single dashboard-scoped owner for GET /api/my/products. The header and the
+  // two overview cards consume this snapshot instead of issuing their own
+  // equivalent requests. Only a customer with EXACTLY ONE card assignment gets
+  // a precise Configure target; never the "first card".
+  const [overviewProducts, setOverviewProducts] = useState<DashboardProduct[] | null>(null);
+  // Card-facing snapshot: reset on (re)fetch, populated only on success. This
+  // matches the old per-card remount behavior; the header retains its last
+  // successful value, exactly as it did before Q2.
+  const [cardsProducts, setCardsProducts] = useState<DashboardProduct[] | null>(null);
+  const [productsReloadKey, setProductsReloadKey] = useState(0);
+  const retryProductsRef = useRef(false);
+
   useEffect(() => {
-    let cancelled = false;
-    fetch('/api/my/products')
+    const controller = new AbortController();
+    setCardsProducts(null);
+    fetch('/api/my/products', { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('unavailable'))))
-      .then((data) => {
-        if (!cancelled) setOverviewProducts(data.products || []);
+      .then((data: { products?: DashboardProduct[] }) => {
+        if (!controller.signal.aborted) {
+          const next = data.products || [];
+          setOverviewProducts(next);
+          setCardsProducts(next);
+        }
       })
       .catch(() => {
-        /* keep null — the header falls back to neutral wording */
+        if (!controller.signal.aborted) {
+          // Cards fall back to their previous failed-fetch state; header keeps
+          // its last value (neutral wording only when there was never one).
+          setCardsProducts([]);
+        }
       });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [productsReloadKey]);
 
-  const isCardProduct = (p: OverviewProduct): boolean =>
+  // The global Retry button previously re-mounted the overview cards, which
+  // indirectly re-fetched products only after the vCards retry succeeded.
+  // Preserve that condition with one shared request instead of duplicate
+  // consumers, and do not refresh products when the vCards retry fails again.
+  useEffect(() => {
+    if (retryProductsRef.current && data.vcards.status === 'ready') {
+      retryProductsRef.current = false;
+      setProductsReloadKey((key) => key + 1);
+    }
+  }, [data.vcards.status]);
+
+  const handleRetryAll = useCallback(() => {
+    retryProductsRef.current = true;
+    retryAll();
+  }, [retryAll]);
+
+  const isCardProduct = (p: DashboardProduct): boolean =>
     p.instanceType === 'card' || p.catalogProduct?.category === 'card';
 
   const cardProducts = overviewProducts?.filter(isCardProduct) ?? null;
@@ -120,7 +140,7 @@ export default function DashboardOverview({ capabilities }: DashboardOverviewPro
       {!loading && allFailed && (
         <div className="flex items-center justify-between gap-4 rounded-lg bg-bad/10 p-4 ring-1 ring-bad/25">
           <p className="text-sm text-bad">Could not load dashboard.</p>
-          <Button variant="ghost" size="sm" onClick={retryAll}>
+          <Button variant="ghost" size="sm" onClick={handleRetryAll}>
             Retry
           </Button>
         </div>
@@ -179,14 +199,14 @@ export default function DashboardOverview({ capabilities }: DashboardOverviewPro
                 onCreateClick={() => router.push('/dashboard/vcards')}
                 className="lg:col-span-2"
               />
-              <QuickActionsCard capabilities={capabilities} />
+              <QuickActionsCard capabilities={capabilities} products={cardsProducts} />
             </div>
           ) : (
-            <QuickActionsCard capabilities={capabilities} />
+            <QuickActionsCard capabilities={capabilities} products={cardsProducts} />
           )}
 
           {/* Owned physical products — renders nothing until the customer owns some */}
-          <MyProductsCard />
+          <MyProductsCard products={cardsProducts} />
         </>
       )}
     </div>
