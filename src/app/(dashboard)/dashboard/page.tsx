@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation';
 import { ALL_CAPABILITIES } from '@/config/capabilities';
-import { getAuthUserForPage } from '@/lib/auth/capability-guard';
-import { resolveEntitlement } from '@/lib/services/capability-access';
+import { getDashboardAuthUser, getDashboardEntitlement } from '../_lib/dashboard-request-cache';
 import PageClient from './page-client';
 
 /**
@@ -13,13 +12,13 @@ import PageClient from './page-client';
  * bypass, consistent with the capability-guard policy).
  */
 export default async function DashboardPage() {
-  const user = await getAuthUserForPage();
+  const user = await getDashboardAuthUser();
 
   if (!user) {
     redirect('/login');
   }
 
-  const entitlement = await resolveEntitlement(user._id);
+  const entitlement = await getDashboardEntitlement(user._id);
   const capabilities =
     user.role === 'admin'
       ? Array.from(ALL_CAPABILITIES)
