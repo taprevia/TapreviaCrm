@@ -59,6 +59,7 @@ import { safeExternalUrl } from '@/lib/safe-url';
 import { canonicalPublicBase } from '@/lib/public-base';
 import { resolveCustomerPublicPath } from '@/lib/services/customer-public-url';
 import { phoneDigits, telHref } from '@/lib/phone';
+import { buildWhatsAppInquiryHref, resolvePublicWhatsAppInquiryPhone } from '@/lib/public/whatsapp-inquiry';
 import { publicBusinessHours } from '@/lib/business-hours';
 import {
   GALLERY_PREVIEW_COUNT,
@@ -417,6 +418,7 @@ export function ProfessionalProfileTemplate({
   const themedAccent = !isNativeTheme && HEX_COLOR_RE.test(vcard.themeConfig?.accentColor ?? '');
   const themedBg = !isNativeTheme && HEX_COLOR_RE.test(vcard.themeConfig?.bgColor ?? '');
   const WA_NUMBER = data.phoneRaw;
+  const whatsappInquiryPhone = resolvePublicWhatsAppInquiryPhone(vcard.basic?.phone);
 
   const buildWa = (message: string): string => (WA_NUMBER ? buildWaLink(WA_NUMBER, message) : '#');
   const WA_PRODUCT_MSG = (title: string): string =>
@@ -452,8 +454,10 @@ export function ProfessionalProfileTemplate({
   const [leadMessage, setLeadMessage] = useState('');
   const [leadErrors, setLeadErrors] = useState<FieldErrors>({});
   const [leadBusy, setLeadBusy] = useState(false);
-  const [leadSent, setLeadSent] = useState(false);
-  const leadTimer = useRef<number | null>(null);
+  const [leadNotice, setLeadNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const leadSubmitLockRef = useRef(false);
+  const leadSubmitUnlockTimer = useRef<number | null>(null);
+  const leadSubmitSeq = useRef(0);
 
   const [productActive, setProductActive] = useState(0);
   const productTrackRef = useRef<HTMLDivElement | null>(null);
@@ -472,11 +476,27 @@ export function ProfessionalProfileTemplate({
     () => () => {
       if (chipTimer.current !== null) window.clearTimeout(chipTimer.current);
       if (sheetTimer.current !== null) window.clearTimeout(sheetTimer.current);
-      if (leadTimer.current !== null) window.clearTimeout(leadTimer.current);
       if (productScrollRaf.current !== null) window.cancelAnimationFrame(productScrollRaf.current);
+      if (leadSubmitUnlockTimer.current !== null) window.clearTimeout(leadSubmitUnlockTimer.current);
     },
     [],
   );
+
+  useEffect(() => {
+    const onPageShow = () => {
+      if (leadSubmitUnlockTimer.current !== null) {
+        window.clearTimeout(leadSubmitUnlockTimer.current);
+        leadSubmitUnlockTimer.current = null;
+      }
+      leadSubmitSeq.current += 1;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, []);
 
   const anyOverlay = sheet === 'open';
 
@@ -656,39 +676,53 @@ export function ProfessionalProfileTemplate({
 
   const handleLeadSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (leadBusy || !WA_NUMBER) return;
+    if (leadSubmitLockRef.current) return;
+    leadSubmitLockRef.current = true;
     const errors = validateLead();
     setLeadErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-    setLeadBusy(true);
-    const lines = [
-      `Hello ${data.name}! Here is my enquiry from your digital card.`,
-      '',
-      `Name: ${leadName.trim()}`,
-      leadPhone.trim().length > 0 ? `Phone: ${leadPhone.trim()}` : '',
-      leadEmail.trim().length > 0 ? `Email: ${leadEmail.trim()}` : '',
-      '',
-      leadMessage.trim(),
-    ].filter((line) => line.length > 0);
-    window.open(
-      `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(lines.join('\n'))}`,
-      '_blank',
-      'noopener,noreferrer',
-    );
-    if (leadTimer.current !== null) window.clearTimeout(leadTimer.current);
-    leadTimer.current = window.setTimeout(() => {
-      setLeadBusy(false);
-      setLeadSent(true);
-    }, BUSY_MS);
-  };
+    if (Object.keys(errors).length > 0) {
+      leadSubmitLockRef.current = false;
+      return;
+    }
 
-  const resetLead = (): void => {
-    setLeadName('');
-    setLeadEmail('');
-    setLeadPhone('');
-    setLeadMessage('');
-    setLeadErrors({});
-    setLeadSent(false);
+    setLeadBusy(true);
+    setLeadNotice(null);
+
+    const result = buildWhatsAppInquiryHref(vcard.basic?.phone, {
+      name: leadName.trim(),
+      email: leadEmail.trim(),
+      phone: leadPhone.trim(),
+      message: leadMessage.trim(),
+    });
+    if (!result.ok) {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setLeadNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
+    }
+
+    setLeadNotice({ kind: 'success', text: 'Continue in WhatsApp to send your message.' });
+    try {
+      window.location.assign(result.href);
+    } catch {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setLeadNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
+    }
+
+    // Bounded guard: prevents duplicate navigation if the page remains open;
+    // never claims delivery. Released on BFCache/pageshow or after cooldown.
+    const seq = ++leadSubmitSeq.current;
+    if (leadSubmitUnlockTimer.current !== null) {
+      window.clearTimeout(leadSubmitUnlockTimer.current);
+    }
+    leadSubmitUnlockTimer.current = window.setTimeout(() => {
+      if (leadSubmitSeq.current !== seq) return;
+      leadSubmitUnlockTimer.current = null;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    }, 1500);
   };
 
   const validateExchange = (): FieldErrors => {
@@ -1117,30 +1151,20 @@ export function ProfessionalProfileTemplate({
           )}
 
           {/* Get in touch */}
-          {WA_NUMBER && (
+          {whatsappInquiryPhone && (
             <section className="mt-8" aria-labelledby="ppc-contact-head">
               <SectionHeading id="ppc-contact-head" icon={<FaEnvelope size={15} />}>
                 Get in touch
               </SectionHeading>
-              {leadSent ? (
-                <div className="rounded-xl border border-black/5 bg-gradient-to-b from-zinc-50 to-zinc-100/80 p-6 text-center">
-                  <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-emerald-500/20 text-emerald-700 ppc-pop">
-                    <FaCheck size={24} aria-hidden="true" />
-                  </span>
-                  <p className="mt-3 text-[15px] font-semibold text-zinc-900">Message sent!</p>
-                  <p className="mt-1 text-[13px] text-zinc-500">
-                    Your enquiry has been opened in WhatsApp.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={resetLead}
-                    className={`mt-3 inline-flex min-h-11 items-center px-3 py-2 text-xs font-semibold text-emerald-700 hover:text-emerald-800 ${FOCUS}`}
+              <form className="mt-4 flex flex-col gap-3" onSubmit={handleLeadSubmit} noValidate>
+                {leadNotice ? (
+                  <p
+                    role={leadNotice.kind === 'error' ? 'alert' : 'status'}
+                    className={`rounded-lg px-3 py-2 text-[13px] ${leadNotice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}
                   >
-                    Send another message
-                  </button>
-                </div>
-              ) : (
-                <form className="mt-4 flex flex-col gap-3" onSubmit={handleLeadSubmit} noValidate>
+                    {leadNotice.text}
+                  </p>
+                ) : null}
                   <div>
                     <FieldLabel htmlFor="ppc-lead-name">Name</FieldLabel>
                     <input
@@ -1237,7 +1261,6 @@ export function ProfessionalProfileTemplate({
                     )}
                   </button>
                 </form>
-              )}
             </section>
           )}
 
