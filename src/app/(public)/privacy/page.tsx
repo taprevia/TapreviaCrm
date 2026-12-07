@@ -87,7 +87,7 @@ export default function PrivacyPage() {
             <a href="mailto:support@taprevia.com" className="text-brand-accent hover:underline">
               support@taprevia.com
             </a>{' '}
-            or by writing to Taprevia, Keshavpriya Homes, Nikol, Ahmedabad, Gujarat, India.
+            or by writing to Taprevia, A-107, Krish Elite, Beside HP Petrol Pump Nr Vishal Land Mark, B/H Sankalp School, Sardar Patel Ring Rd, Nikol, Ahmedabad, Gujarat 382350, India.
           </p>
         </section>
       </div>

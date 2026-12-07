@@ -91,8 +91,8 @@ const FOOTER_CONFIG = {
       href: 'mailto:support@taprevia.com',
     },
     address: {
-      display: 'Keshavpriya Homes, Nikol, Ahmedabad, Gujarat',
-      href: 'https://maps.google.com/?q=Nikol,Ahmedabad,Gujarat',
+      display: 'A-107, Krish Elite, Beside HP Petrol Pump Nr Vishal Land Mark, B/H Sankalp School, Sardar Patel Ring Rd, Nikol, Ahmedabad, Gujarat 382350, India',
+      href: 'https://maps.app.goo.gl/uokfDJH1zsvnLKAh8',
     },
   },
   social: [
