@@ -16,10 +16,42 @@ import { PRODUCTS } from '@/lib/marketing/products';
 
 export const metadata: Metadata = {
   title: {
-    absolute: 'Taprevia — One Tap Digital Business Cards & NFC Standees India',
+    absolute: 'NFC Business Cards, Google Review Cards & Standees | Taprevia',
   },
   description:
-    'Order premium NFC business cards, Instagram social cards, and Google review standees with NFC + QR, dynamic profiles, and lifetime digital validity. Order easily via WhatsApp.',
+    'Shop NFC business cards, digital visiting cards, Google Review cards and QR standees from Taprevia, Ahmedabad. Customize and order online across India.',
+  alternates: {
+    canonical: 'https://taprevia.com/',
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'Taprevia',
+    locale: 'en_IN',
+    title: 'NFC Business Cards, Google Review Cards & Standees | Taprevia',
+    description:
+      'Shop NFC business cards, digital visiting cards, Google Review cards and QR standees from Taprevia, Ahmedabad. Customize and order online across India.',
+    images: [
+      {
+        url: 'https://taprevia.com/images/og-home.webp',
+        width: 1200,
+        height: 630,
+        type: 'image/webp',
+        alt: 'Taprevia NFC business card, Google Review card and Business Profile Standee',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'NFC Business Cards, Google Review Cards & Standees | Taprevia',
+    description:
+      'Shop NFC business cards, digital visiting cards, Google Review cards and QR standees from Taprevia, Ahmedabad. Customize and order online across India.',
+    images: [
+      {
+        url: 'https://taprevia.com/images/og-home.webp',
+        alt: 'Taprevia NFC business card, Google Review card and Business Profile Standee',
+      },
+    ],
+  },
 };
 
 export default function HomePage() {

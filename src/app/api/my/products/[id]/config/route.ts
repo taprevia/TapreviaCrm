@@ -10,6 +10,10 @@ import { updateProductConfigSchema } from '@/lib/validation/product-config';
 import { isSupportedGoogleReviewUrl } from '@/lib/validation/google-review-url';
 import { hasCapability } from '@/lib/services/capability-access';
 import {
+  TWO_PROFILE_STANDEE_SLUG,
+  isWellFormedTwoProfileStandee,
+} from '@/lib/services/two-profile-standee';
+import {
   CARD_IMMUTABLE_URL_FIELDS,
   findImmutableStandeeChange,
   findImmutableUrlChange,
@@ -25,6 +29,18 @@ function isSafeUrl(v: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Reject direct attempts to set/reset stored slot revisions. */
+function hasForbiddenRevisionWrite(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const raw = body as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(raw, 'revision')) return true;
+  if (!Array.isArray(raw.socialQrs)) return false;
+  return raw.socialQrs.some((slot) => {
+    if (!slot || typeof slot !== 'object' || Array.isArray(slot)) return false;
+    return Object.prototype.hasOwnProperty.call(slot, 'revision');
+  });
 }
 
 /**
@@ -54,8 +70,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     const catalog = assignment.catalogProductId as { slug?: string; kind?: string; category?: string } | null;
     const kind = catalog?.kind ?? '';
     const category = catalog?.category ?? '';
+    const isTwoProfileAssignment = catalog?.slug === TWO_PROFILE_STANDEE_SLUG;
 
     const body = await request.json().catch(() => null);
+    if (isTwoProfileAssignment && hasForbiddenRevisionWrite(body)) {
+      return fail(400, 'VALIDATION_ERROR', 'Stored slot revisions cannot be set directly');
+    }
     // Keep existing legacy review destinations editable when the submitted
     // value is unchanged. New/changed values still pass the Google policy.
     if (
@@ -240,6 +260,13 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         );
       }
 
+      if (
+        isTwoProfileAssignment &&
+        !isWellFormedTwoProfileStandee(standee as unknown as Record<string, unknown>)
+      ) {
+        return fail(403, 'FORBIDDEN', 'This assignment has invalid immutable slot configuration');
+      }
+
       // Public display name for the panel/QR picker page.
       if (data.displayName !== undefined) {
         await Standee.updateOne(
@@ -259,7 +286,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       // Per-slot dynamic destination update (multi-profile standees).
       // Requirement: changing a slot's destination must ONLY affect that slot.
       if (data.slotConfig) {
-        const { slot, destinationUrl, label } = data.slotConfig;
+        const { slot, destinationUrl, label, revision } = data.slotConfig;
         const maxProfiles = standee.maxProfiles || standee.socialQrs?.length || 0;
         if (slot < 1 || slot > maxProfiles) {
           return fail(400, 'VALIDATION_ERROR', `Invalid slot. This standee has ${maxProfiles} slot(s).`);
@@ -278,13 +305,58 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         ) {
           return fail(400, 'VALIDATION_ERROR', 'Enter a supported Google review link');
         }
+
         const update: Record<string, unknown> = {
           [`socialQrs.${index}.destinationUrl`]: destinationUrl,
         };
         if (label !== undefined) {
           update[`socialQrs.${index}.label`] = label;
         }
-        await Standee.updateOne({ _id: standee._id }, { $set: update });
+
+        let nextRevision: number | undefined;
+        let settingsRevision: number | undefined;
+        if (isTwoProfileAssignment) {
+          if (
+            typeof revision !== 'number' ||
+            !Number.isSafeInteger(revision) ||
+            revision < 0
+          ) {
+            return fail(400, 'VALIDATION_ERROR', 'A valid expected slot revision is required');
+          }
+          const storedRevision = slotDoc.revision;
+          if (
+            typeof storedRevision !== 'number' ||
+            !Number.isSafeInteger(storedRevision) ||
+            storedRevision < 0
+          ) {
+            return fail(409, 'CONFLICT', 'Slot revision state is unavailable. Refresh and retry.');
+          }
+          nextRevision = revision + 1;
+          update[`socialQrs.${index}.revision`] = nextRevision;
+
+          const filter = {
+            _id: standee._id,
+            [`socialQrs.${index}.qrId`]: slotDoc.qrId,
+            [`socialQrs.${index}.platform`]: slotDoc.platform,
+            [`socialQrs.${index}.revision`]: revision,
+          };
+          const updated = await Standee.findOneAndUpdate(
+            filter,
+            { $set: update, $inc: { reviewSettingsVersion: 1 } },
+            { new: true, runValidators: true }
+          )
+            .select('reviewSettingsVersion')
+            .lean<{ reviewSettingsVersion?: number } | null>();
+          if (!updated) {
+            return fail(409, 'CONFLICT', 'This slot changed elsewhere. Refresh and retry.');
+          }
+          settingsRevision =
+            typeof updated.reviewSettingsVersion === 'number'
+              ? updated.reviewSettingsVersion
+              : (standee.reviewSettingsVersion ?? 0) + 1;
+        } else {
+          await Standee.updateOne({ _id: standee._id }, { $set: update });
+        }
 
         return ok({
           standee: {
@@ -295,6 +367,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
             platform: slotDoc.platform,
             destinationUrl,
             setupComplete: true,
+            ...(nextRevision === undefined ? {} : { revision: nextRevision }),
+            ...(settingsRevision === undefined ? {} : { settingsRevision }),
           },
         });
       }

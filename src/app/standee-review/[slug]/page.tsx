@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { cache } from 'react';
 import { headers } from 'next/headers';
 import { connectDB } from '@/lib/db';
 import { ReviewAssistantFlow } from '@/components/review/review-assistant';
@@ -12,10 +13,12 @@ export const dynamic = 'force-dynamic';
 
 type Params = { params: { slug: string } };
 
+const loadStandeeReviewHost = cache(async (slug: string) => resolveStandeeReviewHost(slug));
+
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   try {
     await connectDB();
-    const host = await resolveStandeeReviewHost(params.slug);
+    const host = await loadStandeeReviewHost(params.slug);
     return host
       ? {
           title: `Leave a review for ${host.businessName}`,
@@ -41,7 +44,7 @@ function Unavailable() {
 
 export default async function StandeeReviewPage({ params }: Params) {
   await connectDB();
-  const host = await resolveStandeeReviewHost(params.slug);
+  const host = await loadStandeeReviewHost(params.slug);
   if (!host) return <Unavailable />;
 
   // Final review-host destination: one public visit per navigation.

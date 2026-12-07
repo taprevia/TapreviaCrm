@@ -92,6 +92,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       success: true,
       source: result.source,
       revision: result.revision,
+      ...(result.slotRevision === undefined ? {} : { slotRevision: result.slotRevision }),
       effective: result.effective,
     });
   } catch (error) {

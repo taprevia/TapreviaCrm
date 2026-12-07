@@ -8,7 +8,6 @@
  * state, matching the overview's graceful-degradation rule.
  */
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { CreditCard, Package, QrCode, Tag } from 'lucide-react';
 import { SectionCard } from './section-card';
@@ -36,7 +35,8 @@ interface MyProductInstance {
   socialQrs?: Array<{ qrId: string; platform: string; label?: string; destinationUrl?: string }>;
 }
 
-interface MyProduct {
+/** Full product shape shared by all three dashboard overview consumers. */
+export interface DashboardProduct {
   assignmentId: string;
   productTitle?: string;
   catalogProduct: CatalogProduct | null;
@@ -59,14 +59,14 @@ const MATERIAL_LABEL: Record<string, string> = {
   wooden: 'Wooden',
 };
 
-function categoryOf(p: MyProduct): keyof typeof CATEGORY_ICON {
+function categoryOf(p: DashboardProduct): keyof typeof CATEGORY_ICON {
   const c = p.catalogProduct?.category ?? '';
   return (
     c === 'card' || c === 'standee' || c === 'other' || c === 'nfc_card' || c === 'plate' ? c : 'other'
   ) as keyof typeof CATEGORY_ICON;
 }
 
-function badgeFor(p: MyProduct): ReactNode {
+function badgeFor(p: DashboardProduct): ReactNode {
   const inst = p.instance;
   if (inst?.setupComplete === true) {
     return <span className="shrink-0 text-xs font-medium text-ok">Active</span>;
@@ -84,29 +84,16 @@ function badgeFor(p: MyProduct): ReactNode {
   return null;
 }
 
-export function MyProductsCard({ className }: { className?: string }) {
-  const [products, setProducts] = useState<MyProduct[]>([]);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/my/products')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('unavailable'))))
-      .then((data) => {
-        if (!cancelled) setProducts(data.products || []);
-      })
-      .catch(() => {
-        /* section stays hidden on failure */
-      })
-      .finally(() => {
-        if (!cancelled) setLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (!loaded || products.length === 0) return null;
+export function MyProductsCard({
+  className,
+  products,
+}: {
+  className?: string;
+  products: DashboardProduct[] | null;
+}) {
+  // The dashboard owner fetches once; loading and failure both stay hidden,
+  // matching this card's previous loaded/empty behavior.
+  if (!products || products.length === 0) return null;
 
   return (
     <SectionCard title="My Products" viewAllHref="/dashboard/products" viewAllLabel="View all" className={className}>

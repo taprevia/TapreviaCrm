@@ -405,7 +405,7 @@ async function main() {
     const invalidRow = await db.collection('analyticslogs').findOne({ action: 'review_copied', metadata: '' });
     ok(!invalidRow || String(invalidRow.standeeId ?? '') !== 'not-a-real-standee', 'invalid alias persisted');
   });
-  await check('four products: entitlements and public review hosts', async () => {
+  await check('four products: entitlements, Google fallbacks and public review hosts', async () => {
     const grc = await getCardReviewEntitlement(cards.grc as never);
     const plate = await getCardReviewEntitlement(cards.plate as never);
     const premium = await getCardReviewEntitlement(cards.premium as never);
@@ -423,7 +423,10 @@ async function main() {
 
     for (const alias of ['grc-4d7', 'plate-4d7', 'premium-4d7']) {
       const page = await api('GET', `/review/${alias}`);
-      ok(page.status === 200, `${alias} page ${page.status}`);
+      ok(
+        page.status === 200 && !page.text.includes('Reviews aren’t available'),
+        `${alias} page ${page.status} ${page.location}`
+      );
       const suggestions = await api('POST', `/api/public/reviews/${alias}/suggestions`, { body: { language: 'English', length: 'short' } });
       ok(suggestions.status === 200, `${alias} suggestions ${suggestions.status}`);
     }
@@ -433,11 +436,17 @@ async function main() {
     ok(standeeSuggestions.status === 200, `standee suggestions ${standeeSuggestions.status}`);
 
     const lowerPage = await api('GET', '/review/lower-4d7');
-    ok(lowerPage.status === 200 && lowerPage.text.includes('Reviews aren’t available'), 'lower Card page exposed');
+    ok(
+      lowerPage.status === 307 && lowerPage.location === 'https://example.test/lower-4d7',
+      `lower Card page ${lowerPage.status} ${lowerPage.location}`
+    );
     const suspendedPage = await api('GET', '/review/suspended-4d7');
     ok(suspendedPage.status === 404 || suspendedPage.text.includes('Reviews aren’t available'), 'suspended Card exposed');
     const removedPage = await api('GET', '/review/removed-4d7');
-    ok(removedPage.status === 200 && removedPage.text.includes('Reviews aren’t available'), 'removed Card exposed');
+    ok(
+      removedPage.status === 307 && removedPage.location === 'https://example.test/removed-4d7',
+      `removed Card page ${removedPage.status} ${removedPage.location}`
+    );
   });
   await check('four products: copy endpoints/idempotency remain compatible', async () => {
     for (const alias of ['grc-4d7', 'plate-4d7', 'premium-4d7']) {

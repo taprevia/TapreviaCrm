@@ -25,6 +25,7 @@ import { canonicalPublicBase } from '@/lib/public-base';
 import { resolveCustomerPublicPath } from '@/lib/services/customer-public-url';
 import { downloadVcfForCard, requestVcfDownload } from '@/lib/vcf-download';
 import { phoneDigits, telHref } from '@/lib/phone';
+import { buildWhatsAppInquiryHref, resolvePublicWhatsAppInquiryPhone } from '@/lib/public/whatsapp-inquiry';
 import { publicBusinessHours } from '@/lib/business-hours';
 import {
   GALLERY_PREVIEW_COUNT,
@@ -730,6 +731,7 @@ export function PanthiEventTemplate({
     [vcard.businessHours, vcard.businessHoursFormat],
   );
   const WA_NUMBER = data.phoneRaw;
+  const whatsappInquiryPhone = resolvePublicWhatsAppInquiryPhone(vcard.basic?.phone);
   const publicBase = canonicalPublicBase().replace(/\/+$/, '');
   const cardUrl = data.cardUrl
     ? publicBase
@@ -761,7 +763,10 @@ export function PanthiEventTemplate({
   const [leadMessage, setLeadMessage] = useState<string>('');
   const [leadErrors, setLeadErrors] = useState<FieldErrors>({});
   const [leadBusy, setLeadBusy] = useState<boolean>(false);
-  const [leadSent, setLeadSent] = useState<boolean>(false);
+  const [leadNotice, setLeadNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const leadSubmitLockRef = useRef(false);
+  const leadSubmitUnlockTimer = useRef<number | null>(null);
+  const leadSubmitSeq = useRef(0);
 
   const [exName, setExName] = useState<string>('');
   const [exPhone, setExPhone] = useState<string>('');
@@ -775,7 +780,6 @@ export function PanthiEventTemplate({
 
   const chipTimer = useRef<number | null>(null);
   const sheetTimer = useRef<number | null>(null);
-  const leadTimer = useRef<number | null>(null);
   const exTimer = useRef<number | null>(null);
   const productTrackRef = useRef<HTMLDivElement | null>(null);
   const productScrollRaf = useRef<number | null>(null);
@@ -786,12 +790,28 @@ export function PanthiEventTemplate({
     () => () => {
       if (chipTimer.current !== null) window.clearTimeout(chipTimer.current);
       if (sheetTimer.current !== null) window.clearTimeout(sheetTimer.current);
-      if (leadTimer.current !== null) window.clearTimeout(leadTimer.current);
       if (exTimer.current !== null) window.clearTimeout(exTimer.current);
       if (productScrollRaf.current !== null) window.cancelAnimationFrame(productScrollRaf.current);
+      if (leadSubmitUnlockTimer.current !== null) window.clearTimeout(leadSubmitUnlockTimer.current);
     },
     [],
   );
+
+  useEffect(() => {
+    const onPageShow = () => {
+      if (leadSubmitUnlockTimer.current !== null) {
+        window.clearTimeout(leadSubmitUnlockTimer.current);
+        leadSubmitUnlockTimer.current = null;
+      }
+      leadSubmitSeq.current += 1;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, []);
 
   const sheetOverlayOpen = sheetState === 'open';
 
@@ -948,38 +968,53 @@ export function PanthiEventTemplate({
 
   const handleLeadSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (leadBusy || !WA_NUMBER) return;
+    if (leadSubmitLockRef.current) return;
+    leadSubmitLockRef.current = true;
     const errors = validateLead();
     setLeadErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-    setLeadBusy(true);
-    const name = leadName.trim();
-    const email = leadEmail.trim();
-    const phone = leadPhone.trim();
-    const messageLines = [
-      `Hello ${data.name}! Here is my enquiry from your digital card.`,
-      '',
-      `Name: ${name}`,
-      phone.length > 0 ? `Phone: ${phone}` : '',
-      email.length > 0 ? `Email: ${email}` : '',
-      '',
-      leadMessage.trim(),
-    ].filter((line) => line.length > 0);
-    window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(messageLines.join('\n'))}`, '_blank', 'noopener,noreferrer');
-    if (leadTimer.current !== null) window.clearTimeout(leadTimer.current);
-    leadTimer.current = window.setTimeout(() => {
-      setLeadBusy(false);
-      setLeadSent(true);
-    }, BUSY_MS);
-  };
+    if (Object.keys(errors).length > 0) {
+      leadSubmitLockRef.current = false;
+      return;
+    }
 
-  const resetLead = (): void => {
-    setLeadName('');
-    setLeadEmail('');
-    setLeadPhone('');
-    setLeadMessage('');
-    setLeadErrors({});
-    setLeadSent(false);
+    setLeadBusy(true);
+    setLeadNotice(null);
+
+    const result = buildWhatsAppInquiryHref(vcard.basic?.phone, {
+      name: leadName.trim(),
+      email: leadEmail.trim(),
+      phone: leadPhone.trim(),
+      message: leadMessage.trim(),
+    });
+    if (!result.ok) {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setLeadNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
+    }
+
+    setLeadNotice({ kind: 'success', text: 'Continue in WhatsApp to send your message.' });
+    try {
+      window.location.assign(result.href);
+    } catch {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setLeadNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
+    }
+
+    // Bounded guard: prevents duplicate navigation if the page remains open;
+    // never claims delivery. Released on BFCache/pageshow or after cooldown.
+    const seq = ++leadSubmitSeq.current;
+    if (leadSubmitUnlockTimer.current !== null) {
+      window.clearTimeout(leadSubmitUnlockTimer.current);
+    }
+    leadSubmitUnlockTimer.current = window.setTimeout(() => {
+      if (leadSubmitSeq.current !== seq) return;
+      leadSubmitUnlockTimer.current = null;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    }, 1500);
   };
 
   const handleExchangeSubmit = async (
@@ -1398,7 +1433,7 @@ export function PanthiEventTemplate({
             </section>
           ) : null}
 
-          {WA_NUMBER ? (
+          {whatsappInquiryPhone ? (
             <section className="pep2-section" aria-labelledby="pep2-contact-head">
             <h2 className="pep2-head" id="pep2-contact-head">
               <span className="pep2-head-ico">
@@ -1406,19 +1441,12 @@ export function PanthiEventTemplate({
               </span>
               Get in touch
             </h2>
-            {leadSent ? (
-              <div className="pep2-okcard">
-                <span className="pep2-okico">
-                  <Icon name="check" size={26} />
-                </span>
-                <p className="pep2-oktitle">Thanks! We&rsquo;ll be in touch.</p>
-                <p className="pep2-oksub">Your message has been sent to {data.name}.</p>
-                <button type="button" className="pep2-okagain" onClick={resetLead}>
-                  Send another message
-                </button>
-              </div>
-            ) : (
               <form className="pep2-form" onSubmit={handleLeadSubmit} noValidate>
+                {leadNotice ? (
+                  <p className="pep2-err" role={leadNotice.kind === 'error' ? 'alert' : 'status'} style={leadNotice.kind === 'success' ? { color: '#059669' } : undefined}>
+                    {leadNotice.text}
+                  </p>
+                ) : null}
                 <div className="pep2-field">
                   <label className="pep2-sr-only" htmlFor="pep2-lead-name">
                     Your name
@@ -1521,7 +1549,7 @@ export function PanthiEventTemplate({
                 <button
                   type="submit"
                   className="pep2-btn pep2-btn--brand pep2-btn--block"
-                  disabled={leadBusy || !WA_NUMBER}
+                  disabled={leadBusy}
                 >
                   {leadBusy ? (
                     <>
@@ -1535,7 +1563,6 @@ export function PanthiEventTemplate({
                   )}
                 </button>
               </form>
-            )}
             </section>
           ) : null}
 

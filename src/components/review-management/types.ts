@@ -78,6 +78,8 @@ export interface ReviewProduct {
   cardKind: string;
   settingsSource: ReviewSettingsSource;
   settingsRevision: number;
+  /** TWO_PROFILE_STANDEE per-slot CAS token; existing products keep settingsRevision. */
+  slotRevision?: number;
   reviewOverrides: ReviewProductOverrides;
   /** Raw legacy Card settings, used by the individual Configure editor. */
   legacySettings?: ReviewProductOverrides & {

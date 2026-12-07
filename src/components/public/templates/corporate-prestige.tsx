@@ -47,6 +47,7 @@ import {
 import { getBrandIcon } from '@/utils/getBrandIcon';
 import { isSafeExternalUrl, safeExternalUrl } from '@/lib/safe-url';
 import { phoneDigits, telHref } from '@/lib/phone';
+import { buildWhatsAppInquiryHref, resolvePublicWhatsAppInquiryPhone } from '@/lib/public/whatsapp-inquiry';
 import { publicBusinessHours } from '@/lib/business-hours';
 import { SafeHtml } from '@/lib/sanitizer';
 import { downloadVcfForCard, requestVcfDownload } from '@/lib/vcf-download';
@@ -398,6 +399,29 @@ export function CorporatePrestigeTemplate({
   const [leadPhone, setLeadPhone] = useState('');
   const [leadMessage, setLeadMessage] = useState('');
   const [leadBusy, setLeadBusy] = useState(false);
+  const leadSubmitLockRef = useRef(false);
+  const leadSubmitUnlockTimer = useRef<number | null>(null);
+  const leadSubmitSeq = useRef(0);
+
+  useEffect(() => {
+    const onPageShow = () => {
+      if (leadSubmitUnlockTimer.current !== null) {
+        window.clearTimeout(leadSubmitUnlockTimer.current);
+        leadSubmitUnlockTimer.current = null;
+      }
+      leadSubmitSeq.current += 1;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      if (leadSubmitUnlockTimer.current !== null) {
+        window.clearTimeout(leadSubmitUnlockTimer.current);
+        leadSubmitUnlockTimer.current = null;
+      }
+    };
+  }, []);
 
   // ── Finite product carousel (scroll-snap track + bounded controls) ───────
   const productTrackRef = useRef<HTMLDivElement | null>(null);
@@ -480,6 +504,7 @@ export function CorporatePrestigeTemplate({
     waDigits.length >= 8
       ? `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`
       : null;
+  const whatsappInquiryPhone = resolvePublicWhatsAppInquiryPhone(vcard.basic?.phone);
 
   // ── Shared actions ───────────────────────────────────────────────────────
   const addToContact = async () => {
@@ -585,34 +610,56 @@ export function CorporatePrestigeTemplate({
     setModalBusy(false);
   };
 
-  const submitLead = async (event: FormEvent<HTMLFormElement>) => {
+  const submitLead = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const person = leadName.trim();
-    if (!person || leadBusy) return;
+    if (leadSubmitLockRef.current) return;
+    leadSubmitLockRef.current = true;
+
+    const name = leadName.trim();
+    const email = leadEmail.trim();
+    const phone = leadPhone.trim();
+    const message = leadMessage.trim();
+    const emailOk = email === '' || (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 255);
+
+    if (!name || name.length > 100 || !emailOk || phone.length > 20 || message.length > 2000) {
+      leadSubmitLockRef.current = false;
+      setNotice({ kind: 'error', text: 'Please check your details and try again.' });
+      return;
+    }
+
     setLeadBusy(true);
     setNotice(null);
-    try {
-      const res = await fetch(`/api/public/cards/${encodeURIComponent(vcard.urlAlias || '')}/inquiries`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: person,
-          email: leadEmail.trim(),
-          phone: leadPhone.trim(),
-          message: leadMessage.trim(),
-          source: 'contact_form',
-        }),
-      });
-      if (!res.ok) throw new Error('request failed');
-      setLeadName('');
-      setLeadEmail('');
-      setLeadPhone('');
-      setLeadMessage('');
-      setNotice({ kind: 'success', text: 'Message sent. We will be in touch!' });
-    } catch {
-      setNotice({ kind: 'error', text: 'Could not send your message. Please try again.' });
+
+    const result = buildWhatsAppInquiryHref(vcard.basic?.phone, { name, email, phone, message });
+    if (!result.ok) {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
     }
-    setLeadBusy(false);
+
+    setNotice({ kind: 'success', text: 'Continue in WhatsApp to send your message.' });
+    try {
+      window.location.assign(result.href);
+    } catch {
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+      setNotice({ kind: 'error', text: 'Could not open WhatsApp. Please try again.' });
+      return;
+    }
+
+    // Bounded guard: prevents duplicate navigation if the page remains open;
+    // never claims delivery. Released on BFCache/pageshow or after cooldown.
+    const seq = ++leadSubmitSeq.current;
+    if (leadSubmitUnlockTimer.current !== null) {
+      window.clearTimeout(leadSubmitUnlockTimer.current);
+    }
+    leadSubmitUnlockTimer.current = window.setTimeout(() => {
+      if (leadSubmitSeq.current !== seq) return;
+      leadSubmitUnlockTimer.current = null;
+      leadSubmitLockRef.current = false;
+      setLeadBusy(false);
+    }, 1500);
   };
 
   const inputClass =
@@ -1048,20 +1095,22 @@ export function CorporatePrestigeTemplate({
       ) : null}
 
       {/* ── Get in touch ──────────────────────────────────────────────────── */}
-      <section className="mt-7 px-5" aria-labelledby="cp-contact-head">
-        <div className="cp-contact-panel rounded-xl p-4 sm:p-5">
-          <SectionHeading id="cp-contact-head" icon={<Send size={16} />} dark>Get in touch</SectionHeading>
-          <form onSubmit={submitLead} className="cp-form-grid" noValidate>
-            <div><label htmlFor="cp-lead-name" className="sr-only">Name</label><input id="cp-lead-name" className={inputClass} placeholder="Your name" autoComplete="name" maxLength={100} value={leadName} onChange={(e) => setLeadName(e.target.value)} required /></div>
-            <div><label htmlFor="cp-lead-email" className="sr-only">Email</label><input id="cp-lead-email" type="email" className={inputClass} placeholder="Email address" autoComplete="email" value={leadEmail} onChange={(e) => setLeadEmail(e.target.value)} /></div>
-            <div className="cp-span-all"><label htmlFor="cp-lead-phone" className="sr-only">Phone</label><input id="cp-lead-phone" type="tel" className={inputClass} placeholder="Phone number" autoComplete="tel" maxLength={20} value={leadPhone} onChange={(e) => setLeadPhone(e.target.value)} /></div>
-            <div className="cp-span-all"><label htmlFor="cp-lead-message" className="sr-only">Message</label><textarea id="cp-lead-message" className={`${inputClass} h-24 resize-none py-2.5`} placeholder="Your message" maxLength={2000} value={leadMessage} onChange={(e) => setLeadMessage(e.target.value)} /></div>
-            <button type="submit" disabled={leadBusy} className="cp-focus cp-span-all flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#D9A441] bg-[#D9A441] text-sm font-bold text-[#0B1F36] shadow-md transition hover:bg-[#E8C375] disabled:opacity-60">
-              <Send size={16} aria-hidden="true" /> {leadBusy ? 'Sending…' : 'Send Message'}
-            </button>
-          </form>
-        </div>
-      </section>
+      {whatsappInquiryPhone ? (
+        <section className="mt-7 px-5" aria-labelledby="cp-contact-head">
+          <div className="cp-contact-panel rounded-xl p-4 sm:p-5">
+            <SectionHeading id="cp-contact-head" icon={<Send size={16} />} dark>Get in touch</SectionHeading>
+            <form onSubmit={submitLead} className="cp-form-grid" noValidate>
+              <div><label htmlFor="cp-lead-name" className="sr-only">Name</label><input id="cp-lead-name" className={inputClass} placeholder="Your name" autoComplete="name" maxLength={100} value={leadName} onChange={(e) => setLeadName(e.target.value)} required /></div>
+              <div><label htmlFor="cp-lead-email" className="sr-only">Email</label><input id="cp-lead-email" type="email" className={inputClass} placeholder="Email address" autoComplete="email" value={leadEmail} onChange={(e) => setLeadEmail(e.target.value)} /></div>
+              <div className="cp-span-all"><label htmlFor="cp-lead-phone" className="sr-only">Phone</label><input id="cp-lead-phone" type="tel" className={inputClass} placeholder="Phone number" autoComplete="tel" maxLength={20} value={leadPhone} onChange={(e) => setLeadPhone(e.target.value)} /></div>
+              <div className="cp-span-all"><label htmlFor="cp-lead-message" className="sr-only">Message</label><textarea id="cp-lead-message" className={`${inputClass} h-24 resize-none py-2.5`} placeholder="Your message" maxLength={2000} value={leadMessage} onChange={(e) => setLeadMessage(e.target.value)} /></div>
+              <button type="submit" disabled={leadBusy} className="cp-focus cp-span-all flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#D9A441] bg-[#D9A441] text-sm font-bold text-[#0B1F36] shadow-md transition hover:bg-[#E8C375] disabled:opacity-60">
+                <Send size={16} aria-hidden="true" /> {leadBusy ? 'Sending…' : 'Send Message'}
+              </button>
+            </form>
+          </div>
+        </section>
+      ) : null}
 
       {/* ── Notices ───────────────────────────────────────────────────────── */}
       {notice ? (

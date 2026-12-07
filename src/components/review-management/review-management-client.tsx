@@ -37,6 +37,7 @@ const FIELD_CLASS =
   'border-line bg-field text-ink placeholder:text-ink-faint hover:border-line-strong focus:border-accent-500 focus:ring-accent-500/25';
 const MAX_URL = 2048;
 const MAX_WELCOME = 500;
+const TWO_PROFILE_STANDEE_SLUG = 'two-profile-standee';
 
 type TabKey = 'general' | 'content' | 'analytics';
 
@@ -558,6 +559,11 @@ export function ReviewManagementClient({ initialCardId }: { initialCardId?: stri
       setSetupError('Enter the Google Review link for this product.');
       return;
     }
+    const isTwoProfileStandee = product.catalogProductSlug === TWO_PROFILE_STANDEE_SLUG;
+    if (isTwoProfileStandee && typeof product.slotRevision !== 'number') {
+      setSetupError('Slot revision is unavailable. Refresh the product list and try again.');
+      return;
+    }
     setSetupSaving(true);
     setSetupError(null);
     try {
@@ -573,11 +579,12 @@ export function ReviewManagementClient({ initialCardId }: { initialCardId?: stri
             source: 'destination',
             destination: { googleReviewUrl: url },
             revision: product.settingsRevision,
+            ...(isTwoProfileStandee ? { slotRevision: product.slotRevision } : {}),
           }),
         }
       );
       const data = (await res.json().catch(() => null)) as
-        | { error?: string; code?: string }
+        | { error?: string; code?: string; slotRevision?: number }
         | ReviewApiError
         | null;
       if (!res.ok) {
@@ -585,6 +592,16 @@ export function ReviewManagementClient({ initialCardId }: { initialCardId?: stri
         if (res.status === 403) throw new Error('Reviews are not included for this product.');
         if (res.status === 409) throw new Error('This product changed elsewhere. Refresh and try again.');
         throw new Error(errorMessage(data as ReviewApiError | null, 'Could not save this product.'));
+      }
+      const nextSlotRevision = (data as { slotRevision?: number } | null)?.slotRevision;
+      if (isTwoProfileStandee && typeof nextSlotRevision === 'number') {
+        setProducts((prev) =>
+          prev.map((item) =>
+            item.assignmentId === product.assignmentId
+              ? { ...item, slotRevision: nextSlotRevision }
+              : item
+          )
+        );
       }
       setSetupTarget(null);
       setSetupUrl('');

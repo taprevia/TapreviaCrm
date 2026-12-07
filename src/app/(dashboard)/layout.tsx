@@ -1,5 +1,4 @@
-import { getAuthUserForPage } from '@/lib/auth/capability-guard';
-import { resolveEntitlement } from '@/lib/services/capability-access';
+import { getDashboardAuthUser, getDashboardEntitlement } from './_lib/dashboard-request-cache';
 import { resolvePlatformRowDestinations } from '@/lib/auth/platform-nav';
 import { redirect } from 'next/navigation';
 import { DashboardLayout } from '@/components/layout/sidebar';
@@ -20,13 +19,13 @@ export default async function DashboardLayoutWrapper({
 }: {
   children: React.ReactNode;
 }) {
-  const user = await getAuthUserForPage();
+  const user = await getDashboardAuthUser();
 
   if (!user) {
     redirect('/login');
   }
 
-  const entitlement = await resolveEntitlement(user._id);
+  const entitlement = await getDashboardEntitlement(user._id);
   const capabilities = Array.from(entitlement.capabilities);
 
   // Where each platform sidebar row leads for this customer, so the client

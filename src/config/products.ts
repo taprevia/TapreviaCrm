@@ -33,6 +33,7 @@ export type ProductId =
   | 'BUSINESS_PROFILE_STANDEE'
   | 'ALL_IN_ONE_STANDEE_3'
   | 'ALL_IN_ONE_STANDEE_4'
+  | 'TWO_PROFILE_STANDEE'
   // Plates
   | 'GOOGLE_REVIEW_NFC_PLATE';
 
@@ -50,6 +51,7 @@ export const ALL_PRODUCT_IDS: readonly ProductId[] = [
   'BUSINESS_PROFILE_STANDEE',
   'ALL_IN_ONE_STANDEE_3',
   'ALL_IN_ONE_STANDEE_4',
+  'TWO_PROFILE_STANDEE',
   // Plates
   'GOOGLE_REVIEW_NFC_PLATE',
 ] as const;
@@ -304,6 +306,32 @@ export const PRODUCT_CATALOG: Record<ProductId, ProductDefinition> = {
       nfcSlots: 4,
       qrSlots: 4,
       fixedProfiles: ['google_review', 'instagram', 'whatsapp', 'facebook'],
+    },
+  },
+
+  TWO_PROFILE_STANDEE: {
+    id: 'TWO_PROFILE_STANDEE',
+    name: '2 Profile Standee',
+    description: 'Counter standee with two admin-selected profile QRs and one panel QR.',
+    category: 'standee',
+    // Platform-specific capabilities are derived from the immutable assigned
+    // slots in capability-access.ts. This static list contains only the
+    // product-wide capabilities so a non-Google assignment cannot inherit
+    // account-wide Review Assistant access.
+    capabilities: [
+      'qr',
+      'standee',
+      'standee_multi_profile',
+      'standee_analytics',
+      'standee_dynamic_link',
+      'dynamic_link',
+      'multi_language',
+    ],
+    metadata: {
+      maxProfiles: 2,
+      nfcSlots: 0,
+      qrSlots: 3,
+      fixedProfiles: [],
     },
   },
 

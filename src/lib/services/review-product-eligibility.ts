@@ -17,6 +17,7 @@ import Card from '@/models/Card';
 import Standee from '@/models/Standee';
 import { getProductCapabilities } from '@/config/products';
 import { resolveCanonicalProductId } from '@/lib/services/product-identity';
+import { standeeGrantsReview } from '@/lib/services/two-profile-standee';
 import { resolveProductTitle } from '@/lib/services/product-title';
 import { isSafeExternalUrl } from '@/lib/safe-url';
 import { resolveEntitlement } from '@/lib/services/capability-access';
@@ -49,6 +50,8 @@ export interface EligibleReviewProduct {
   cardKind: string;
   settingsSource: ReviewSettingsSource;
   settingsRevision: number;
+  /** Two-profile standee slot CAS token for Google destination writes. */
+  slotRevision?: number;
   /** Known saved overrides; unknown/legacy keys stay server-side. */
   reviewOverrides: ReviewProductOverridesInput;
   /** Raw legacy Card settings for the individual Configure editor. */
@@ -126,8 +129,12 @@ type StandeeLike = StandeeReviewRecord & {
   reviewSettingsVersion?: number;
 };
 
-function productGrantsReview(catalogSlug: string | undefined): boolean {
+function productGrantsReview(
+  catalogSlug: string | undefined,
+  standee?: StandeeLike | null
+): boolean {
   if (!catalogSlug) return false;
+  if (standeeGrantsReview(catalogSlug, standee ?? null)) return true;
   const productId = resolveCanonicalProductId(catalogSlug);
   if (!productId) return false;
   return getProductCapabilities(productId).includes('review_ai_suggestions');
@@ -256,7 +263,12 @@ async function projectStandee(input: {
   // Standee review hosts are capability-based. This intentionally includes
   // All In One 3/4 as well as the dedicated Google Review Standee; products
   // without the capability (e.g. Business Profile Standee) remain excluded.
-  const grants = productGrantsReview(slug);
+  const grants = productGrantsReview(slug, standee);
+  const googleReviewSlotIndex = standee.socialQrs?.findIndex(
+    (slot) => (slot.platform ?? '').trim().toLowerCase() === 'google_review'
+  ) ?? -1;
+  const googleSlotRevision =
+    googleReviewSlotIndex >= 0 ? standee.socialQrs?.[googleReviewSlotIndex]?.revision : undefined;
   const googleReviewUrl = await resolveStandeeGoogleReviewUrl(standee);
   // Connection/eligibility is capability-based. A missing Google destination
   // is a setup state, not a lack of product entitlement: Review Management must
@@ -307,6 +319,7 @@ async function projectStandee(input: {
       typeof standee.reviewSettingsVersion === 'number'
         ? standee.reviewSettingsVersion
         : 0,
+    ...(typeof googleSlotRevision === 'number' ? { slotRevision: googleSlotRevision } : {}),
     reviewOverrides: normalizeReviewOverrides(standee.reviewOverrides),
     reviewAssistantEnabled: publicationEnabled,
     centralSettingsState,
@@ -364,7 +377,7 @@ export async function listEligibleReviewProducts(
     standeeIds.length
       ? (Standee.find({ _id: { $in: standeeIds } })
           .select(
-            '_id userId name displayName routeSlug uid productKey socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
+            '_id userId name displayName routeSlug uid productKey maxProfiles fixedProfiles cardId panelQr socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
           )
           .lean()
           .exec() as unknown as Promise<StandeeLike[]>)
@@ -445,7 +458,7 @@ export async function getReviewProductForUser(
     assignment.standeeId
       ? (Standee.findById(assignment.standeeId)
           .select(
-            '_id userId name displayName routeSlug uid productKey socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
+            '_id userId name displayName routeSlug uid productKey maxProfiles fixedProfiles cardId panelQr socialQrs reviewSettingsSource reviewSettingsVersion reviewOverrides'
           )
           .lean()
           .exec() as unknown as Promise<StandeeLike | null>)

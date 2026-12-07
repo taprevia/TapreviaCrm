@@ -13,47 +13,24 @@
  * back to the vCards section list.
  */
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, CreditCard, QrCode } from 'lucide-react';
 import { SectionCard } from './section-card';
 import { resolveProductManageHref } from '@/lib/product-route';
 import type { CapabilityId } from '@/config/capabilities';
-
-interface OverviewProduct {
-  assignmentId: string;
-  productTitle?: string;
-  instanceType: 'card' | 'standee' | null;
-  catalogProduct?: { name?: string } | null;
-  instance?: { id?: string | null; name?: string | null } | null;
-}
+import type { DashboardProduct } from './my-products';
 
 interface QuickActionsCardProps {
   capabilities: CapabilityId[];
+  products: DashboardProduct[] | null;
   className?: string;
 }
 
-export function QuickActionsCard({ capabilities, className }: QuickActionsCardProps) {
+export function QuickActionsCard({ capabilities, products, className }: QuickActionsCardProps) {
   const capSet = new Set(capabilities);
-  const [products, setProducts] = useState<OverviewProduct[] | null>(null);
 
-  // Same universal endpoint the header CTA and My Products card read — the
-  // resolver needs a real, single card product (never the "first card").
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/my/products')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('unavailable'))))
-      .then((data) => {
-        if (!cancelled) setProducts(data.products || []);
-      })
-      .catch(() => {
-        if (!cancelled) setProducts([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
+  // Uses the dashboard-owned product snapshot. Null (loading or failure)
+  // preserves the previous empty-list fallback: no invented single-card target.
   const cardProducts = (products ?? []).filter(
     (p) => p.instanceType === 'card' && p.instance?.id
   );

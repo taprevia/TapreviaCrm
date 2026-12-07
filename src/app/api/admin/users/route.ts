@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/db';
 import { requireAdminStrict } from '@/lib/auth';
-import { fail } from '@/lib/api';
+import { fail, rateLimitFailure } from '@/lib/api';
 import User from '@/models/User';
 import Profile from '@/models/Profile';
 import Card from '@/models/Card';
+import CatalogProduct from '@/models/CatalogProduct';
+import { check } from '@/lib/rate-limit';
+import { TWO_PROFILE_STANDEE_SLUG } from '@/lib/services/two-profile-standee';
 import { createCustomerSchema } from '@/lib/validation/catalog';
 import { createCustomerWithProducts } from '@/lib/services/customer-creation';
 import { literalSearchRegExp, normalizeSearchInput } from '@/lib/search';
@@ -88,6 +91,17 @@ export async function POST(request: NextRequest) {
     const parsed = createCustomerSchema.safeParse(body);
     if (!parsed.success) {
       return fail(400, 'VALIDATION_ERROR', 'Invalid input', parsed.error.flatten().fieldErrors);
+    }
+
+    const requestedProducts = await CatalogProduct.find({
+      _id: { $in: parsed.data.products.map((product) => product.catalogProductId) },
+    })
+      .select('slug')
+      .lean<{ slug?: string }[]>();
+    if (requestedProducts.some((product) => product.slug === TWO_PROFILE_STANDEE_SLUG)) {
+      const limit = await check(`admin-two-profile-assign:${admin.user._id}`, 10, 60_000);
+      const limited = rateLimitFailure(limit, 'Too many two-profile standee assignments');
+      if (limited) return limited;
     }
 
     const result = await createCustomerWithProducts({

@@ -16,12 +16,18 @@ import { resolveReviewSettings } from '@/lib/services/review-settings-resolver';
 import { resolveStandeeEffectiveReviewSettings } from '@/lib/services/review-standee-settings';
 import { isSupportedGoogleReviewUrl } from '@/lib/validation/google-review-url';
 import type { ReviewProductConnectionInput } from '@/lib/validation/review-settings';
+import {
+  TWO_PROFILE_STANDEE_SLUG,
+  googleReviewSlotIndex,
+  isWellFormedTwoProfileStandee,
+} from '@/lib/services/two-profile-standee';
 
 export type ReviewProductConnectionResult =
   | {
       ok: true;
       source: 'legacy' | 'central' | 'hybrid' | 'destination';
       revision: number;
+      slotRevision?: number;
       effective: {
         enabled: boolean;
         googleReviewUrl: string;
@@ -131,13 +137,25 @@ export async function connectReviewProduct(args: {
   const target =
     product.instanceType === 'standee'
       ? await Standee.findById(product.standeeId)
-          .select('_id userId reviewSettingsVersion reviewOverrides socialQrs')
+          .select(
+            '_id userId productKey maxProfiles fixedProfiles cardId panelQr reviewSettingsVersion reviewOverrides socialQrs'
+          )
           .lean<{
             _id: unknown;
             userId: unknown;
+            productKey?: string;
+            maxProfiles?: number;
+            fixedProfiles?: string[];
+            cardId?: unknown;
+            panelQr?: unknown;
             reviewSettingsVersion?: number;
             reviewOverrides?: unknown;
-            socialQrs?: Array<{ platform?: string; destinationUrl?: string }>;
+            socialQrs?: Array<{
+              qrId?: string;
+              platform?: string;
+              destinationUrl?: string;
+              revision?: number;
+            }>;
           } | null>()
       : await Card.findById(product.cardId)
           .select('_id reviewAssistant reviewSettingsVersion reviewOverrides')
@@ -152,9 +170,18 @@ export async function connectReviewProduct(args: {
     return { ok: false, status: 404, code: 'NOT_FOUND', message: 'Product host not found' };
   }
 
+  const isTwoProfile = product.catalogProductSlug === TWO_PROFILE_STANDEE_SLUG;
   const currentRevision =
     typeof target.reviewSettingsVersion === 'number' ? target.reviewSettingsVersion : 0;
-  if (args.input.revision !== undefined && args.input.revision !== currentRevision) {
+
+  // Existing products keep the standee-wide `revision` CAS contract unchanged.
+  // TWO_PROFILE_STANDEE uses its per-slot revision so independent slots do not
+  // block each other; the standee-wide version still increments and is returned.
+  if (
+    !isTwoProfile &&
+    args.input.revision !== undefined &&
+    args.input.revision !== currentRevision
+  ) {
     return {
       ok: false,
       status: 409,
@@ -163,6 +190,33 @@ export async function connectReviewProduct(args: {
     };
   }
 
+  if (isTwoProfile && destinationUrl) {
+    if (
+      typeof args.input.slotRevision !== 'number' ||
+      !Number.isSafeInteger(args.input.slotRevision) ||
+      args.input.slotRevision < 0
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'A valid expected slot revision is required',
+      };
+    }
+    if (
+      product.instanceType !== 'standee' ||
+      !isWellFormedTwoProfileStandee(target as Record<string, unknown>)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'This assignment has invalid immutable slot configuration',
+      };
+    }
+  }
+
+  const isTwoProfileDestination = isTwoProfile && destinationUrl !== null;
   const nextRevision = currentRevision + 1;
   const versionFilter =
     currentRevision === 0
@@ -182,17 +236,17 @@ export async function connectReviewProduct(args: {
     }
 
     const set: Record<string, unknown> = {
-      reviewSettingsVersion: nextRevision,
+      ...(isTwoProfileDestination ? {} : { reviewSettingsVersion: nextRevision }),
       reviewSettingsUpdatedAt: new Date(),
       reviewSettingsUpdatedBy: args.userId,
     };
 
+    let slotFilter: Record<string, unknown> | null = null;
     if (product.instanceType === 'standee') {
-      const slots = (target as { socialQrs?: Array<{ platform?: string; destinationUrl?: string }> })
-        .socialQrs ?? [];
-      const index = slots.findIndex(
-        (slot) => (slot.platform ?? '').trim().toLowerCase() === 'google_review'
-      );
+      const slots = (target as {
+        socialQrs?: Array<{ qrId?: string; platform?: string; revision?: number }>;
+      }).socialQrs ?? [];
+      const index = googleReviewSlotIndex(slots);
       if (index < 0) {
         return {
           ok: false,
@@ -201,7 +255,29 @@ export async function connectReviewProduct(args: {
           message: 'This standee has no Google Review profile slot.',
         };
       }
+      const slot = slots[index];
       set[`socialQrs.${index}.destinationUrl`] = destinationUrl;
+      if (isTwoProfile) {
+        const expectedRevision = args.input.slotRevision!;
+        if (
+          typeof slot.revision !== 'number' ||
+          !Number.isSafeInteger(slot.revision) ||
+          slot.revision < 0
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'CONFLICT',
+            message: 'Slot revision state is unavailable. Refresh and retry.',
+          };
+        }
+        set[`socialQrs.${index}.revision`] = expectedRevision + 1;
+        slotFilter = {
+          [`socialQrs.${index}.qrId`]: slot.qrId,
+          [`socialQrs.${index}.platform`]: slot.platform,
+          [`socialQrs.${index}.revision`]: expectedRevision,
+        };
+      }
     } else {
       // Destination is the one product-specific field that remains writable.
       // It is stored in the existing override slot so the effective resolver
@@ -209,36 +285,62 @@ export async function connectReviewProduct(args: {
       set['reviewOverrides.googleReviewUrl'] = destinationUrl;
     }
 
-    const updated =
-      product.instanceType === 'standee'
-        ? await Standee.updateOne({ _id: target._id, ...versionFilter }, { $set: set }, {
-            runValidators: true,
-          })
-        : await Card.updateOne({ _id: target._id, ...versionFilter }, { $set: set }, {
-            runValidators: true,
-          });
+    const filter = slotFilter
+      ? { _id: target._id, ...slotFilter }
+      : { _id: target._id, ...versionFilter };
+    const conflict = {
+      ok: false as const,
+      status: 409 as const,
+      code: 'CONFLICT' as const,
+      message: 'This product changed elsewhere. Refresh the product list and try again.',
+    };
+    const effective = {
+      enabled: product.reviewAssistantEnabled,
+      googleReviewUrl: destinationUrl,
+      category: '',
+      languages: [],
+      styleMode: 'fixed' as const,
+      lengthMode: 'fixed' as const,
+    };
 
-    if (updated.modifiedCount !== 1) {
+    if (isTwoProfileDestination && slotFilter) {
+      // Independent slot CAS decides the destination race, while the
+      // standee-wide review version is incremented atomically (never assigned
+      // from a stale pre-read) so it keeps its monotonic semantics.
+      const updatedDoc = await Standee.findOneAndUpdate(
+        filter,
+        { $set: set, $inc: { reviewSettingsVersion: 1 } },
+        { new: true, runValidators: true }
+      )
+        .select('reviewSettingsVersion')
+        .lean<{ reviewSettingsVersion?: number } | null>();
+      if (!updatedDoc) return conflict;
+      const actualRevision =
+        typeof updatedDoc.reviewSettingsVersion === 'number'
+          ? updatedDoc.reviewSettingsVersion
+          : currentRevision + 1;
       return {
-        ok: false,
-        status: 409,
-        code: 'CONFLICT',
-        message: 'This product changed elsewhere. Refresh the product list and try again.',
+        ok: true,
+        source: 'destination',
+        revision: actualRevision,
+        slotRevision: args.input.slotRevision! + 1,
+        effective,
       };
     }
+
+    const updated =
+      product.instanceType === 'standee'
+        ? await Standee.updateOne(filter, { $set: set }, { runValidators: true })
+        : await Card.updateOne(filter, { $set: set }, { runValidators: true });
+
+    if (updated.modifiedCount !== 1) return conflict;
 
     return {
       ok: true,
       source: 'destination',
       revision: nextRevision,
-      effective: {
-        enabled: product.reviewAssistantEnabled,
-        googleReviewUrl: destinationUrl,
-        category: '',
-        languages: [],
-        styleMode: 'fixed',
-        lengthMode: 'fixed',
-      },
+      ...(slotFilter ? { slotRevision: args.input.slotRevision! + 1 } : {}),
+      effective,
     };
   }
 

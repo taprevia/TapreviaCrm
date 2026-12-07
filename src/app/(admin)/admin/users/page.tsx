@@ -53,6 +53,41 @@ interface CatalogProductLite {
   active: boolean;
 }
 
+// TWO_PROFILE_STANDEE is the only product with admin-selected immutable slots.
+const TWO_PROFILE_STANDEE_SLUG = 'two-profile-standee';
+const TWO_PROFILE_STANDEE_NAME = '2 Profile Standee';
+const TWO_PROFILE_PLATFORM_IDS = ['instagram', 'facebook', 'whatsapp', 'google_review'] as const;
+
+function isTwoProfileCatalogItem(item?: CatalogProductLite | null): boolean {
+  return item?.slug === TWO_PROFILE_STANDEE_SLUG;
+}
+
+function standeePlatformName(id: string): string {
+  return STANDEE_PLATFORMS.find((p) => p.id === id)?.name ?? id;
+}
+
+function hasValidTwoProfilePlatforms(platforms: string[]): boolean {
+  return (
+    platforms.length === 2 &&
+    new Set(platforms).size === 2 &&
+    platforms.every((id) => TWO_PROFILE_PLATFORM_IDS.some((allowed) => allowed === id))
+  );
+}
+
+function newTwoProfileOperationKey(): string {
+  try {
+    const uuid = globalThis.crypto?.randomUUID?.();
+    if (uuid) return uuid;
+  } catch {
+    // Fall through to a non-crypto key when randomUUID is unavailable.
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isUsableCustomerEmail(email?: string): boolean {
+  return Boolean(email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()));
+}
+
 export default function AdminUsersPage() {
   const router = useRouter();
   const [users, setUsers] = useState<User[]>([]);
@@ -69,6 +104,9 @@ export default function AdminUsersPage() {
   const [productPlatforms, setProductPlatforms] = useState<Record<string, string[]>>({});
   const [skipCardUids, setSkipCardUids] = useState<Record<string, boolean>>({});
   const [formError, setFormError] = useState('');
+  // Confirmation key is minted once per opened confirmation and reused for retries.
+  const [showTwoProfileConfirm, setShowTwoProfileConfirm] = useState(false);
+  const [twoProfileOperationKey, setTwoProfileOperationKey] = useState('');
 
   // Edit credentials modal
   const [showEditModal, setShowEditModal] = useState(false);
@@ -98,9 +136,11 @@ export default function AdminUsersPage() {
           ...m,
           [product._id]:
             m[product._id] ??
-            (preset
-              ? preset.profiles
-              : STANDEE_PLATFORMS.map((p) => p.id as string)),
+            (isTwoProfileCatalogItem(product)
+              ? []
+              : preset
+                ? preset.profiles
+                : STANDEE_PLATFORMS.map((p) => p.id as string)),
         }));
       }
       if (product.category === 'card') {
@@ -108,15 +148,29 @@ export default function AdminUsersPage() {
       }
       return [...prev, product._id];
     });
+    setTwoProfileOperationKey('');
   };
 
-  const toggleCreatePlatform = (productId: string, id: string) => {
-    setProductPlatforms((m) => ({
-      ...m,
-      [productId]: (m[productId] ?? []).includes(id)
-        ? (m[productId] ?? []).filter((p) => p !== id)
-        : [...(m[productId] ?? []), id],
-    }));
+  const toggleCreatePlatform = (product: CatalogProductLite, id: string) => {
+    const productId = product._id;
+    setProductPlatforms((m) => {
+      const current = m[productId] ?? [];
+      if (isTwoProfileCatalogItem(product)) {
+        // Exactly two distinct platforms, kept in the order they were picked.
+        if (current.includes(id)) {
+          return { ...m, [productId]: current.filter((p) => p !== id) };
+        }
+        if (current.length >= 2) return m;
+        return { ...m, [productId]: [...current, id] };
+      }
+      return {
+        ...m,
+        [productId]: current.includes(id)
+          ? current.filter((p) => p !== id)
+          : [...current, id],
+      };
+    });
+    setTwoProfileOperationKey('');
   };
 
   const fetchUsers = useCallback(async () => {
@@ -160,11 +214,13 @@ export default function AdminUsersPage() {
     setSkipCardUids({});
     setFormError('');
     setShowCreatePassword(false);
+    setTwoProfileOperationKey('');
+    setShowTwoProfileConfirm(false);
     setShowCreateModal(true);
     fetchActiveCatalog();
   };
 
-  const handleCreate = async () => {
+  const prepareCreate = () => {
     setFormError('');
     if (!form.name.trim() || !form.email.trim() || !form.password.trim()) {
       setFormError('Name, email, and password are required');
@@ -191,6 +247,32 @@ export default function AdminUsersPage() {
       }
     }
 
+    const twoProfileItems = selectedItems.filter(isTwoProfileCatalogItem);
+    if (twoProfileItems.length > 1) {
+      setFormError('Only one 2 Profile Standee can be assigned per operation.');
+      return;
+    }
+    for (const item of twoProfileItems) {
+      if (!hasValidTwoProfilePlatforms(productPlatforms[item._id] ?? [])) {
+        setFormError(`Select exactly two different platforms for ${item.name}.`);
+        return;
+      }
+    }
+
+    if (twoProfileItems.length === 1) {
+      // Mint once when the confirmation opens; retries reuse this key.
+      setTwoProfileOperationKey(newTwoProfileOperationKey());
+      setShowTwoProfileConfirm(true);
+      return;
+    }
+    void submitCreate();
+  };
+
+  const submitCreate = async () => {
+    const selectedItems = selectedProductIds
+      .map((id) => catalogItems.find((c) => c._id === id))
+      .filter((item): item is CatalogProductLite => Boolean(item));
+
     const products = selectedItems.map((item) => {
       const cardUid = (productCardUids[item._id] ?? '').trim();
       return {
@@ -198,6 +280,20 @@ export default function AdminUsersPage() {
         ...(item.category === 'card' && cardUid ? { cardUid } : {}),
         ...(item.category === 'standee' && (productPlatforms[item._id] ?? []).length > 0
           ? { platforms: productPlatforms[item._id] }
+          : {}),
+        ...(isTwoProfileCatalogItem(item)
+          ? {
+              operationKey: twoProfileOperationKey,
+              confirmation: {
+                customerName: form.name.trim(),
+                ...(isUsableCustomerEmail(form.email)
+                  ? { customerEmail: form.email.trim() }
+                  : {}),
+                productName: TWO_PROFILE_STANDEE_NAME,
+                platforms: [...(productPlatforms[item._id] ?? [])],
+                acknowledged: true,
+              },
+            }
           : {}),
       };
     });
@@ -222,9 +318,12 @@ export default function AdminUsersPage() {
             : undefined) ||
           'Failed to create customer';
         setFormError(message);
+        // Keep the confirmation open on failure so a retry reuses the key.
         return;
       }
 
+      setShowTwoProfileConfirm(false);
+      setTwoProfileOperationKey('');
       setShowCreatePassword(false);
       setShowCreateModal(false);
       fetchUsers();
@@ -368,6 +467,13 @@ export default function AdminUsersPage() {
       setSavingReset(false);
     }
   };
+
+  const confirmedTwoProfileProduct = catalogItems.find(
+    (item) => selectedProductIds.includes(item._id) && isTwoProfileCatalogItem(item)
+  );
+  const confirmedPlatforms = confirmedTwoProfileProduct
+    ? productPlatforms[confirmedTwoProfileProduct._id] ?? []
+    : [];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -634,7 +740,7 @@ export default function AdminUsersPage() {
       </Card>
 
       <Modal
-        isOpen={showCreateModal}
+        isOpen={showCreateModal && !showTwoProfileConfirm}
         onClose={() => {
           setShowCreatePassword(false);
           setShowCreateModal(false);
@@ -649,7 +755,10 @@ export default function AdminUsersPage() {
           <Input
             label="Full Name"
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onChange={(e) => {
+              setTwoProfileOperationKey('');
+              setForm({ ...form, name: e.target.value });
+            }}
             placeholder="John Doe"
             required
           />
@@ -670,7 +779,10 @@ export default function AdminUsersPage() {
             label="Email"
             type="email"
             value={form.email}
-            onChange={(e) => setForm({ ...form, email: e.target.value })}
+            onChange={(e) => {
+              setTwoProfileOperationKey('');
+              setForm({ ...form, email: e.target.value });
+            }}
             placeholder="john@example.com"
             required
           />
@@ -765,6 +877,56 @@ export default function AdminUsersPage() {
                       )}
 
                       {checked && product.category === 'standee' && (() => {
+  const selectedPlatforms = productPlatforms[product._id] ?? [];
+  if (isTwoProfileCatalogItem(product)) {
+    return (
+      <div className="mt-1.5 ml-9 mr-2 rounded-lg border border-line-subtle bg-field p-3">
+        <p className="text-xs font-medium text-ink-mute mb-2">
+          Profile QR Platforms — select exactly two, in order
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          {STANDEE_PLATFORMS.map((platform) => {
+            const picked = selectedPlatforms.includes(platform.id);
+            const blocked = !picked && selectedPlatforms.length >= 2;
+            return (
+              <label
+                key={platform.id}
+                className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink cursor-pointer hover:bg-white/5 transition-colors ${
+                  blocked ? 'opacity-50 cursor-not-allowed hover:bg-transparent' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={picked}
+                  disabled={blocked}
+                  onChange={() => toggleCreatePlatform(product, platform.id)}
+                  className="h-3.5 w-3.5 rounded border-line-strong text-accent-600 focus:ring-accent-500"
+                />
+                {platform.name}
+              </label>
+            );
+          })}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {[0, 1].map((slotIndex) => (
+            <span
+              key={slotIndex}
+              className="rounded-md bg-white/5 px-2 py-1 text-[11px] text-ink"
+            >
+              <span className="text-ink-faint">Profile {slotIndex + 1}:</span>{' '}
+              {selectedPlatforms[slotIndex]
+                ? standeePlatformName(selectedPlatforms[slotIndex])
+                : 'Not selected'}
+            </span>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-ink-faint">
+          Exactly two different platforms are required. Their order becomes Profile 1 and
+          Profile 2 and cannot be changed after assignment.
+        </p>
+      </div>
+    );
+  }
   const preset = product.slug ? getFixedStandeeProfiles(product.slug) : null;
   if (preset) {
     return (
@@ -794,7 +956,7 @@ export default function AdminUsersPage() {
             <input
               type="checkbox"
               checked={(productPlatforms[product._id] ?? []).includes(platform.id)}
-              onChange={() => toggleCreatePlatform(product._id, platform.id)}
+              onChange={() => toggleCreatePlatform(product, platform.id)}
               className="h-3.5 w-3.5 rounded border-line-strong text-accent-600 focus:ring-accent-500"
             />
             {platform.name}
@@ -824,7 +986,57 @@ export default function AdminUsersPage() {
             >
               Cancel
             </Button>
-            <Button onClick={handleCreate} isLoading={creating}>Create Customer</Button>
+            <Button onClick={prepareCreate} isLoading={creating}>Create Customer</Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={showTwoProfileConfirm}
+        onClose={() => setShowTwoProfileConfirm(false)}
+        title="Confirm 2 Profile Standee Assignment"
+      >
+        <div className="space-y-4">
+          {formError && (
+            <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600 ring-1 ring-red-200">{formError}</div>
+          )}
+          <dl className="space-y-2 rounded-lg border border-line-subtle bg-field p-3 text-sm">
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Customer</dt>
+              <dd className="text-right font-medium text-ink">{form.name.trim()}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Product</dt>
+              <dd className="text-right font-medium text-ink">
+                {confirmedTwoProfileProduct?.name ?? TWO_PROFILE_STANDEE_NAME}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Profile 1</dt>
+              <dd className="text-right font-medium text-ink">
+                {confirmedPlatforms[0] ? standeePlatformName(confirmedPlatforms[0]) : 'Not selected'}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-ink-mute">Profile 2</dt>
+              <dd className="text-right font-medium text-ink">
+                {confirmedPlatforms[1] ? standeePlatformName(confirmedPlatforms[1]) : 'Not selected'}
+              </dd>
+            </div>
+          </dl>
+          <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-relaxed text-warn ring-1 ring-warn/25">
+            Once assigned, the selected platforms cannot be changed by the admin or customer. Only destination links can be updated.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              onClick={() => setShowTwoProfileConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button onClick={() => void submitCreate()} isLoading={creating}>
+              Confirm Assignment
+            </Button>
           </div>
         </div>
       </Modal>
